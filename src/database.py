@@ -133,6 +133,48 @@ class AttendanceDatabase:
             cur = conn.execute("DELETE FROM students WHERE student_id = ?", (sid,))
             return cur.rowcount > 0
 
+    def bulk_delete_students(self, student_ids: Sequence[str]) -> int:
+        cleaned = [s.strip().upper() for s in student_ids if s and s.strip()]
+        if not cleaned:
+            return 0
+        placeholders = ",".join("?" for _ in cleaned)
+        with self._lock, self._connect() as conn:
+            cur = conn.execute(
+                f"DELETE FROM students WHERE student_id IN ({placeholders})",
+                cleaned,
+            )
+            return int(cur.rowcount)
+
+    def delete_attendance_log(self, log_id: int) -> bool:
+        with self._lock, self._connect() as conn:
+            cur = conn.execute("DELETE FROM attendance_logs WHERE id = ?", (int(log_id),))
+            return cur.rowcount > 0
+
+    def clear_session_logs(self, session_date: Optional[str] = None) -> int:
+        date_str = session_date or datetime.now().strftime("%Y-%m-%d")
+        with self._lock, self._connect() as conn:
+            cur = conn.execute("DELETE FROM attendance_logs WHERE session_date = ?", (date_str,))
+            return int(cur.rowcount)
+
+    def list_session_dates(self, limit: int = 60) -> List[Dict[str, Any]]:
+        with self._lock, self._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT
+                    session_date,
+                    COUNT(DISTINCT student_id) AS present_students,
+                    COUNT(id) AS total_logs,
+                    MIN(checkin_time) AS first_checkin,
+                    MAX(checkin_time) AS last_checkin
+                FROM attendance_logs
+                GROUP BY session_date
+                ORDER BY session_date DESC
+                LIMIT ?
+                """,
+                (int(limit),),
+            ).fetchall()
+            return [dict(r) for r in rows]
+
     def get_student(self, student_id: str) -> Optional[Dict[str, Any]]:
         sid = student_id.strip().upper()
         with self._lock, self._connect() as conn:
@@ -288,6 +330,7 @@ class AttendanceDatabase:
         self,
         session_date: Optional[str] = None,
         output_dir: Optional[Path] = None,
+        class_filter: Optional[str] = None,
     ) -> Tuple[Path, Path]:
         """
         Xuất bảng tổng hợp điểm danh của buổi học ra cả 2 định dạng:
@@ -300,6 +343,11 @@ class AttendanceDatabase:
         out_dir.mkdir(parents=True, exist_ok=True)
 
         students = self.list_students(session_date=date_str)
+        if class_filter and class_filter.strip().upper() != "ALL":
+            target_cls = class_filter.strip().upper()
+            students = [
+                s for s in students if (s.get("class_name") or "").strip().upper() == target_cls
+            ]
         logs = self.get_session_logs(session_date=date_str, limit=5000)
 
         # Lấy bản ghi điểm danh đầu tiên (hoặc tốt nhất) trong ngày của từng sinh viên

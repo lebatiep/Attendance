@@ -105,14 +105,16 @@ def _draw_optical_flow_debug(
     tr: TrackRenderView,
     scale_x: float,
     scale_y: float,
+    ox: int = 0,
+    oy: int = 0,
 ) -> None:
     dbg = tr.debug_greeting
     if dbg is None:
         return
 
     rx1, ry1, rx2, ry2 = dbg.roi_rect
-    drx1, dry1 = int(rx1 * scale_x), int(ry1 * scale_y)
-    drx2, dry2 = int(rx2 * scale_x), int(ry2 * scale_y)
+    drx1, dry1 = int(rx1 * scale_x - ox), int(ry1 * scale_y - oy)
+    drx2, dry2 = int(rx2 * scale_x - ox), int(ry2 * scale_y - oy)
     cv2.rectangle(video_panel, (drx1, dry1), (drx2, dry2), (180, 110, 255), 1, cv2.LINE_AA)
 
     if dbg.flow_small is not None and dbg.skin_mask_small is not None:
@@ -164,6 +166,12 @@ class KioskUIRenderer:
         self.dash_w = canvas_width - video_panel_width
         self._avatar_cache: Dict[str, np.ndarray] = {}
 
+    def invalidate_avatar_cache(self, path_str: Optional[str] = None) -> None:
+        if path_str:
+            self._avatar_cache.pop(path_str, None)
+        else:
+            self._avatar_cache.clear()
+
     def _load_avatar(self, path_str: str) -> Optional[np.ndarray]:
         if not path_str:
             return None
@@ -172,12 +180,94 @@ class KioskUIRenderer:
         p = Path(path_str)
         if not p.exists():
             return None
-        img = cv2.imread(str(p))
+        raw = np.fromfile(str(p), dtype=np.uint8)
+        img = cv2.imdecode(raw, cv2.IMREAD_COLOR)
         if img is None:
             return None
         resized = cv2.resize(img, (86, 86), interpolation=cv2.INTER_AREA)
         self._avatar_cache[path_str] = resized
         return resized
+
+    def render_web_viewport(
+        self, out: PipelineFrameOutput, debug_overlay: bool = False
+    ) -> np.ndarray:
+        """Kết xuất khung hình Camera 16:9 (960x540) tối giản, sạch sẽ riêng cho giao diện Web ERP."""
+        vw, vh = 960, 540
+        src_img = out.processed_frame
+        sh, sw = src_img.shape[:2]
+        sx, sy = vw / float(sw), vh / float(sh)
+        panel = cv2.resize(src_img, (vw, vh), interpolation=cv2.INTER_LINEAR)
+
+        text_items: List[Tuple[int, int, str, int, bool, Tuple[int, int, int]]] = []
+
+        for idx, tr in enumerate(out.tracks):
+            bx1 = max(4, min(vw - 12, int(tr.bbox[0] * sx)))
+            by1 = max(12, min(vh - 54, int(tr.bbox[1] * sy)))
+            bx2 = max(bx1 + 12, min(vw - 4, int(tr.bbox[2] * sx)))
+            by2 = max(by1 + 12, min(vh - 46, int(tr.bbox[3] * sy)))
+
+            col = _phase_color_bgr(tr.phase)
+            _draw_corner_box(panel, bx1, by1, bx2, by2, col, thickness=2)
+
+            bar_w = bx2 - bx1
+            bar_y = min(vh - 36, by2 + 8)
+            cv2.rectangle(panel, (bx1, bar_y), (bx1 + bar_w, bar_y + 4), (48, 52, 58), -1)
+            prog = max(0.0, min(1.0, tr.greeting_progress))
+            if prog > 0.0:
+                cv2.rectangle(panel, (bx1, bar_y), (bx1 + int(bar_w * prog), bar_y + 4), col, -1)
+
+            caption = _minimal_track_caption(tr, out.greeting_mode)
+            if caption:
+                text_items.append((-((bx1 + bx2) // 2), bar_y + 8, caption, 13, True, col))
+
+            if debug_overlay:
+                for pt in tr.landmarks:
+                    lx, ly = int(pt[0] * sx), int(pt[1] * sy)
+                    if 0 <= lx < vw and 0 <= ly < vh:
+                        cv2.circle(panel, (lx, ly), 3, (80, 245, 255), -1, cv2.LINE_AA)
+                if idx == 0:
+                    _draw_optical_flow_debug(panel, tr, sx, sy)
+                    if tr.debug_greeting is not None:
+                        dbg = tr.debug_greeting
+                        text_items.append(
+                            (
+                                16,
+                                vh - 180,
+                                f"[DEBUG] Skin={dbg.skin_ratio:.2f} | u_hand={dbg.u_hand:+.2f} | u_face={dbg.u_face:+.2f} | Flips={dbg.direction_flips}",
+                                12,
+                                True,
+                                (180, 235, 255),
+                            )
+                        )
+
+        if out.is_sleeping:
+            sleep_ov = panel.copy()
+            cv2.rectangle(sleep_ov, (210, 215), (vw - 210, 315), (20, 24, 32), -1)
+            cv2.addWeighted(sleep_ov, 0.78, panel, 0.22, 0, panel)
+            text_items.append((-(vw // 2), 240, "CHẾ ĐỘ NGHỈ TIẾT KIỆM CPU (MOG2)", 16, True, (120, 215, 255)))
+            text_items.append((-(vw // 2), 270, "Bước vào trước camera để tự động đánh thức", 14, False, (215, 220, 225)))
+
+        if out.banner_flash_active and out.banner_message:
+            b_col = (40, 45, 215) if out.banner_is_alert else (45, 165, 65)
+            border_col = (60, 75, 255) if out.banner_is_alert else (85, 240, 115)
+            cv2.rectangle(panel, (0, 0), (vw - 1, vh - 1), border_col, 6)
+            cv2.rectangle(panel, (28, 16), (vw - 28, 62), b_col, -1)
+            cv2.rectangle(panel, (28, 16), (vw - 28, 62), (255, 255, 255), 2)
+            text_items.append((-(vw // 2), 28, out.banner_message, 16, True, (255, 255, 255)))
+
+        pil_img = Image.fromarray(cv2.cvtColor(panel, cv2.COLOR_BGR2RGB))
+        draw = ImageDraw.Draw(pil_img)
+        draw.rounded_rectangle((12, 10, 106, 36), radius=13, fill=(18, 24, 38))
+        draw.text((24, 15), f"FPS: {out.fps:4.1f}", font=_get_font(12, True), fill=(235, 245, 255))
+
+        for tx, ty, txt, fsize, fbold, col_bgr in text_items:
+            fnt = _get_font(fsize, fbold)
+            if tx < 0:
+                tw = int(draw.textlength(txt, font=fnt))
+                tx = max(8, min(vw - tw - 8, (-tx) - tw // 2))
+            draw.text((tx, ty), txt, font=fnt, fill=_bgr_to_rgb_color(col_bgr))
+
+        return cv2.cvtColor(np.asarray(pil_img), cv2.COLOR_RGB2BGR)
 
     def render(self, out: PipelineFrameOutput, debug_overlay: bool = False) -> np.ndarray:
         canvas = np.full((self.canvas_h, self.canvas_w, 3), (28, 25, 22), dtype=np.uint8)
@@ -238,7 +328,7 @@ class KioskUIRenderer:
                     if 0 <= lx < self.video_w and 0 <= ly < self.canvas_h:
                         cv2.circle(video_panel, (lx, ly), 3, (80, 245, 255), -1, cv2.LINE_AA)
                 if idx == 0:
-                    _draw_optical_flow_debug(video_panel, tr, scale, scale)
+                    _draw_optical_flow_debug(video_panel, tr, scale, scale, ox=ox, oy=oy)
                     if tr.debug_greeting is not None:
                         dbg = tr.debug_greeting
                         text_items.append(

@@ -249,6 +249,8 @@ def save_enrolled_samples_to_disk_and_db(
     sid = student_id.strip().upper()
     stu_dir = ENROLLED_DIR / sid
     stu_dir.mkdir(parents=True, exist_ok=True)
+    for old_f in stu_dir.glob("*.jpg"):
+        old_f.unlink(missing_ok=True)
 
     embeddings_to_save: List[Tuple[str, np.ndarray]] = []
     meta_items = []
@@ -257,8 +259,12 @@ def save_enrolled_samples_to_disk_and_db(
     for idx, (tag, aligned_112, raw_bgr, bbox_list) in enumerate(samples, start=1):
         al_file = stu_dir / f"aligned_{idx:02d}_{tag}.jpg"
         raw_file = stu_dir / f"raw_{idx:02d}_{tag}.jpg"
-        cv2.imwrite(str(al_file), aligned_112)
-        cv2.imwrite(str(raw_file), raw_bgr)
+        ok_a, buf_a = cv2.imencode(".jpg", aligned_112, [int(cv2.IMWRITE_JPEG_QUALITY), 95])
+        if ok_a:
+            buf_a.tofile(str(al_file))
+        ok_r, buf_r = cv2.imencode(".jpg", raw_bgr, [int(cv2.IMWRITE_JPEG_QUALITY), 90])
+        if ok_r:
+            buf_r.tofile(str(raw_file))
         if idx == 1:
             avatar_path = str(al_file)
 

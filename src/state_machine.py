@@ -211,13 +211,42 @@ class AttendancePipelineEngine:
     def reload_database(self) -> None:
         records = self.db.load_all_vector_records()
         self.recognizer.rebuild_index(records)
-        logs = self.db.get_session_logs(limit=10)
+        logs = self.db.get_session_logs(limit=200)
         present = self.db.get_present_student_count()
+        cooldown_sec = float(self.cfg["recognition"].get("cooldown_seconds", 300))
+        now_wall = time.time()
+        rebuilt_cd: Dict[str, Tuple[float, str]] = {}
+        for lg in logs:
+            sid = str(lg.get("student_id", "")).upper()
+            if not sid or sid in rebuilt_cd:
+                continue
+            ctime_str = str(lg.get("checkin_time", ""))
+            try:
+                ts_wall = datetime.strptime(ctime_str, "%Y-%m-%d %H:%M:%S").timestamp()
+            except ValueError:
+                continue
+            if (now_wall - ts_wall) < cooldown_sec:
+                rebuilt_cd[sid] = (ts_wall, ctime_str[-8:])
+
         with self._state_lock:
-            self._recent_logs = logs
+            self._recent_logs = logs[:12]
             self._present_today = present
-            if logs and self._latest_checkin is None:
-                self._latest_checkin = logs[0]
+            self._cooldown_map = rebuilt_cd
+            self._latest_checkin = logs[0] if logs else None
+
+    def reset_today_runtime_state(self) -> None:
+        with self._state_lock:
+            self._cooldown_map.clear()
+            self._latest_checkin = None
+            self._recent_logs.clear()
+            self._present_today = 0
+            self._banner_until_ts = 0.0
+            self._banner_msg = ""
+        for sess in self._sessions.values():
+            if sess.phase in (TrackPhase.CONFIRMED, TrackPhase.ALREADY_CHECKED_IN):
+                sess.phase = TrackPhase.WAITING_GREETING
+                sess.greeting_latched = False
+                sess.buffer.clear()
 
     def toggle_clahe(self) -> bool:
         self.clahe_enabled = not self.clahe_enabled
@@ -302,7 +331,9 @@ class AttendancePipelineEngine:
                 x1, y1, x2, y2 = [int(v) for v in box_copy]
                 vis = snap_copy.copy()
                 cv2.rectangle(vis, (x1, y1), (x2, y2), (40, 210, 80), 2)
-                cv2.imwrite(str(snap_file), vis)
+                ok_s, buf_s = cv2.imencode(".jpg", vis, [int(cv2.IMWRITE_JPEG_QUALITY), 90])
+                if ok_s:
+                    buf_s.tofile(str(snap_file))
                 snap_rel = str(snap_file)
 
             log_record = self.db.log_attendance(

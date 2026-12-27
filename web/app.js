@@ -1,0 +1,1137 @@
+/* ==========================================================================
+   USTH OFFLINE FACE ATTENDANCE — FRONTEND CONTROLLER (ZERO EXTERNAL LIBS)
+   ========================================================================== */
+
+(function () {
+  "use strict";
+
+  const POSE_LABELS = [
+    "1. Nhìn thẳng",
+    "2. Quay trái",
+    "3. Quay phải",
+    "4. Ngửa lên",
+    "5. Cúi xuống",
+  ];
+
+  const SECTION_TITLES = {
+    live: "Điểm danh Hôm nay",
+    enroll: "Thu thập Khuôn mặt",
+    roster: "Danh sách Sinh viên",
+    history: "Lịch sử & Cấu hình",
+  };
+
+  let activeSection = "live";
+  let liveTabMode = "present"; // "present" | "absent"
+  let dashboardData = null;
+  let allStudents = [];
+  let todayAttendance = [];
+  let selectedIds = new Set();
+  let selectedBulkFiles = [];
+  let historyDate = "";
+  let enrollPollTimer = null;
+  let settingsInitialized = false;
+  let toastTimer = null;
+
+  // ---------------- Helpers ----------------
+  function $(id) {
+    return document.getElementById(id);
+  }
+
+  function esc(val) {
+    return String(val ?? "")
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;")
+      .replace(/'/g, "&#39;");
+  }
+
+  function stripVi(str) {
+    return String(str || "")
+      .normalize("NFD")
+      .replace(/[\u0300-\u036f]/g, "")
+      .replace(/đ/g, "d")
+      .replace(/Đ/g, "D")
+      .toLowerCase();
+  }
+
+  function highlightSid(sid, query) {
+    const clean = String(sid || "");
+    const q = String(query || "").trim().toUpperCase();
+    if (!q) return esc(clean);
+    const idx = clean.toUpperCase().indexOf(q);
+    if (idx < 0) return esc(clean);
+    return (
+      esc(clean.slice(0, idx)) +
+      '<mark class="hl">' +
+      esc(clean.slice(idx, idx + q.length)) +
+      "</mark>" +
+      esc(clean.slice(idx + q.length))
+    );
+  }
+
+  function showToast(msg, isError = false) {
+    const box = $("toast-banner");
+    if (!box) return;
+    box.textContent = msg;
+    box.className = isError ? "toast-banner error" : "toast-banner";
+    box.classList.remove("hidden");
+    if (toastTimer) clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => box.classList.add("hidden"), 3600);
+  }
+
+  async function apiJson(url, options = {}) {
+    const headers = { ...(options.headers || {}) };
+    if (options.body && !(options.body instanceof FormData) && !headers["Content-Type"]) {
+      headers["Content-Type"] = "application/json";
+    }
+    const resp = await fetch(url, { ...options, headers });
+    const text = await resp.text();
+    let data = {};
+    try {
+      data = text ? JSON.parse(text) : {};
+    } catch (_) {
+      data = { detail: text || `HTTP ${resp.status}` };
+    }
+    if (!resp.ok) {
+      throw new Error(data.detail || data.message || `Lỗi yêu cầu (HTTP ${resp.status})`);
+    }
+    return data;
+  }
+
+  function updateClock() {
+    const now = new Date();
+    const pad = (n) => String(n).padStart(2, "0");
+    const str = `${pad(now.getHours())}:${pad(now.getMinutes())}:${pad(now.getSeconds())} • ${pad(
+      now.getDate()
+    )}/${pad(now.getMonth() + 1)}/${now.getFullYear()}`;
+    const el = $("top-clock-label");
+    if (el) el.textContent = str;
+  }
+  setInterval(updateClock, 1000);
+  updateClock();
+
+  // ---------------- Section Navigation (Single MJPEG Stream Reuse) ----------------
+  function attachStreamToActiveView() {
+    const liveImg = $("live-stream-img");
+    const enrImg = $("enroll-stream-img");
+    if (activeSection === "enroll") {
+      if (liveImg) liveImg.removeAttribute("src");
+      if (enrImg && !enrImg.getAttribute("src")) enrImg.setAttribute("src", "/video_feed");
+    } else if (activeSection === "live") {
+      if (enrImg) enrImg.removeAttribute("src");
+      if (liveImg && !liveImg.getAttribute("src")) liveImg.setAttribute("src", "/video_feed");
+    }
+  }
+
+  function switchSection(name) {
+    if (!SECTION_TITLES[name]) return;
+    activeSection = name;
+    ["live", "enroll", "roster", "history"].forEach((sec) => {
+      const el = $(`section-${sec}`);
+      if (el) el.classList.toggle("hidden", sec !== name);
+    });
+    document.querySelectorAll(".nav-tab").forEach((btn) => {
+      btn.classList.toggle("active", btn.dataset.nav === name);
+    });
+    const bc = $("breadcrumb-current");
+    if (bc) bc.textContent = SECTION_TITLES[name];
+
+    attachStreamToActiveView();
+    if (name === "history") {
+      loadHistoryForDate($("hist-date-input").value || (dashboardData && dashboardData.today));
+    }
+  }
+
+  document.querySelectorAll(".nav-tab").forEach((btn) => {
+    btn.addEventListener("click", () => switchSection(btn.dataset.nav));
+  });
+  document.querySelectorAll("[data-jump]").forEach((link) => {
+    link.addEventListener("click", (e) => {
+      e.preventDefault();
+      switchSection(link.dataset.jump);
+    });
+  });
+
+  // ---------------- Dashboard Polling & Rendering ----------------
+  async function refreshDashboard() {
+    try {
+      const data = await apiJson("/api/dashboard");
+      dashboardData = data;
+      allStudents = data.students || [];
+      todayAttendance = data.attendance || [];
+
+      renderHeaderAndKpis(data);
+      renderCameraControls(data);
+      populateClassDropdowns(allStudents);
+      renderLiveTables(allStudents, todayAttendance);
+      renderRosterTable();
+      populateRosterDatalist(allStudents);
+
+      if (!settingsInitialized) {
+        fillSettingsForm(data);
+        settingsInitialized = true;
+      }
+      if (!historyDate) {
+        historyDate = data.today;
+        if ($("hist-date-input")) $("hist-date-input").value = historyDate;
+      }
+      renderHistoryDateChips(data.session_dates || [], data.today);
+    } catch (_) {
+      // Giữ giao diện mượt nếu server đang bận xử lý batch ảnh lớn
+    }
+  }
+
+  function renderHeaderAndKpis(data) {
+    const sName = data.session_name || "Lớp Thị giác Máy tính";
+    $("header-course-title").textContent = sName;
+    $("top-session-label").textContent = sName;
+    $("kpi-today-date").textContent = data.today;
+
+    const total = allStudents.length;
+    const presentSet = new Set(todayAttendance.map((r) => r.student_id));
+    const presentCnt = presentSet.size;
+    const absentCnt = Math.max(0, total - presentCnt);
+    const rate = total > 0 ? Math.round((presentCnt * 100) / total) : 0;
+    const enrolledCnt = allStudents.filter((s) => s.num_samples > 0).length;
+
+    $("kpi-present").textContent = `${presentCnt} / ${total}`;
+    $("kpi-present-rate").textContent = `Tỉ lệ có mặt: ${rate}%`;
+    $("kpi-absent").textContent = `${absentCnt} SV`;
+    $("kpi-enrolled").textContent = `${enrolledCnt} / ${total}`;
+    $("kpi-vectors").textContent = `${data.cv_state.enrolled_vectors} vectors đặc trưng 128-D`;
+    $("nav-bell-badge").textContent = String(presentCnt);
+
+    $("cnt-present-pill").textContent = String(presentCnt);
+    $("cnt-absent-pill").textContent = String(absentCnt);
+  }
+
+  function renderCameraControls(data) {
+    const cv = data.cv_state;
+    const cam = data.camera;
+
+    const modeVi = cv.greeting_mode === "HAND_WAVE" ? "Vẫy tay chào" : "Nhìn thẳng nhanh";
+    $("kpi-mode").textContent = modeVi;
+    $("kpi-cam-status").textContent = cam.paused
+      ? "Camera đang tạm dừng"
+      : cam.is_synthetic
+      ? `Luồng giả lập • ${cam.fps} FPS`
+      : `Webcam trực tiếp • ${cam.fps} FPS`;
+
+    $("btn-cam-toggle").textContent = cam.paused ? "Bật Camera" : "Tạm dừng Camera";
+    $("btn-cam-toggle").className = cam.paused ? "btn btn-green btn-sm" : "btn btn-outline btn-sm";
+
+    $("btn-toggle-mode").textContent = `Chế độ: ${modeVi}`;
+    $("btn-toggle-clahe").textContent = `YCbCr-CLAHE: ${cv.clahe_enabled ? "BẬT" : "TẮT"}`;
+    $("btn-toggle-clahe").classList.toggle("is-on", Boolean(cv.clahe_enabled));
+
+    $("btn-toggle-detector").textContent = `Detector: ${cv.detector_type}`;
+    $("btn-toggle-debug").textContent = `Debug CV: ${cv.debug_overlay ? "BẬT" : "TẮT"}`;
+    $("btn-toggle-debug").classList.toggle("is-on", Boolean(cv.debug_overlay));
+  }
+
+  function populateClassDropdowns(students) {
+    const counts = {};
+    students.forEach((s) => {
+      const c = (s.class_name || "").trim();
+      if (c) counts[c] = (counts[c] || 0) + 1;
+    });
+    const classes = Object.keys(counts).sort();
+
+    [
+      { id: "filter-class", allText: `Lớp: Tất cả (${students.length})` },
+      { id: "live-export-class", allText: "Tất cả lớp" },
+    ].forEach(({ id, allText }) => {
+      const sel = $(id);
+      if (!sel) return;
+      const prev = sel.value || "ALL";
+      sel.innerHTML =
+        `<option value="ALL">${esc(allText)}</option>` +
+        classes.map((c) => `<option value="${esc(c)}">${esc(c)} (${counts[c]})</option>`).join("");
+      sel.value = classes.includes(prev) ? prev : "ALL";
+    });
+  }
+
+  // ---------------- Tab 1: Live Attendance & Absent Tables ----------------
+  function setLiveSubTab(mode) {
+    liveTabMode = mode;
+    $("tab-att-present").classList.toggle("active", mode === "present");
+    $("tab-att-absent").classList.toggle("active", mode === "absent");
+    $("wrap-present-table").classList.toggle("hidden", mode !== "present");
+    $("wrap-absent-table").classList.toggle("hidden", mode !== "absent");
+    $("live-table-hint").innerHTML =
+      mode === "present"
+        ? "Bấm vào cặp ảnh để phóng to đối chiếu <strong>Ảnh lúc điểm danh</strong> và <strong>Ảnh hồ sơ gốc</strong>."
+        : "Danh sách sinh viên chưa điểm danh hôm nay — có thể bấm <strong>Điểm danh tay</strong> hoặc <strong>Chụp mặt</strong>.";
+  }
+
+  $("tab-att-present").addEventListener("click", () => setLiveSubTab("present"));
+  $("tab-att-absent").addEventListener("click", () => setLiveSubTab("absent"));
+
+  function renderLiveTables(students, logs) {
+    const cacheBust = dashboardData ? dashboardData.selected_date : "";
+    const clsFilter = ($("live-export-class")?.value || "ALL").toUpperCase();
+
+    // 1. Present logs (lấy bản ghi mới nhất cho mỗi lượt)
+    const filteredLogs = logs.filter(
+      (r) => clsFilter === "ALL" || (r.class_name || "").toUpperCase() === clsFilter
+    );
+    const pTbody = $("live-present-tbody");
+    if (!filteredLogs.length) {
+      pTbody.innerHTML = `<tr><td colspan="4" style="padding:36px 12px;text-align:center;color:#94a3b8">Chưa có sinh viên nào điểm danh trong phiên hôm nay.</td></tr>`;
+    } else {
+      pTbody.innerHTML = filteredLogs
+        .map((r, idx) => {
+          const timeOnly = String(r.checkin_time || "").slice(-8);
+          const snapImg = r.snapshot_url
+            ? `<img src="${esc(r.snapshot_url)}" class="thumb-snap" alt="Hôm nay" />`
+            : "";
+          const avImg = r.avatar_url
+            ? `<img src="${esc(r.avatar_url)}?d=${esc(cacheBust)}" class="thumb-ref" alt="Gốc" />`
+            : `<span class="thumb-empty">SV</span>`;
+          const methodBadge =
+            r.greeting_type === "MANUAL"
+              ? `<span class="badge-muted" style="padding:2px 7px;font-size:10.5px">Thủ công</span>`
+              : `<span class="badge-ok" style="padding:2px 7px;font-size:10.5px">Cosine ${Number(
+                  r.cosine_score
+                ).toFixed(2)}</span>`;
+
+          return `
+            <tr>
+              <td>
+                <button type="button" class="photo-pair-btn" data-log-idx="${idx}" title="Bấm đối chiếu ảnh phóng to">
+                  ${snapImg}${avImg}
+                </button>
+              </td>
+              <td>
+                <div style="font-weight:700;color:#20328f">${esc(r.full_name)}</div>
+                <div style="font-size:11.5px;color:#64748b">
+                  <strong style="color:#e31e24">${esc(r.student_id)}</strong>
+                  ${r.class_name ? " &bull; " + esc(r.class_name) : ""}
+                </div>
+              </td>
+              <td style="text-align:right">
+                <div style="font-weight:700;color:#111827">${esc(timeOnly)}</div>
+                <div style="margin-top:2px">${methodBadge}</div>
+              </td>
+              <td style="text-align:center">
+                <button type="button" class="btn btn-danger-outline btn-sm btn-del-log" data-log-id="${r.id}" title="Xóa lượt này">&times;</button>
+              </td>
+            </tr>`;
+        })
+        .join("");
+
+      pTbody.querySelectorAll(".photo-pair-btn").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const r = filteredLogs[Number(btn.dataset.logIdx)];
+          const st = students.find((s) => s.student_id === r.student_id);
+          openPhotoModal({
+            title: `${r.full_name} (${r.student_id})`,
+            meta: `Thời gian: ${r.checkin_time} ${r.class_name ? "• Lớp: " + r.class_name : ""}`,
+            refUrl: r.avatar_url,
+            snapUrl: r.snapshot_url || r.avatar_url,
+            sampleUrls: st ? st.sample_urls : [],
+          });
+        });
+      });
+
+      pTbody.querySelectorAll(".btn-del-log").forEach((btn) => {
+        btn.addEventListener("click", async () => {
+          try {
+            await apiJson(`/api/attendance/log/${btn.dataset.logId}`, { method: "DELETE" });
+            showToast("Đã xóa lượt điểm danh.");
+            refreshDashboard();
+          } catch (err) {
+            showToast(err.message, true);
+          }
+        });
+      });
+    }
+
+    // 2. Absent students
+    const presentIds = new Set(logs.map((r) => r.student_id));
+    const absentList = students.filter(
+      (s) =>
+        !presentIds.has(s.student_id) &&
+        (clsFilter === "ALL" || (s.class_name || "").toUpperCase() === clsFilter)
+    );
+    const aTbody = $("live-absent-tbody");
+    if (!absentList.length) {
+      aTbody.innerHTML = `<tr><td colspan="4" style="padding:36px 12px;text-align:center;color:#16a34a;font-weight:600">Tất cả sinh viên trong danh sách đều đã có mặt!</td></tr>`;
+    } else {
+      aTbody.innerHTML = absentList
+        .map((s) => {
+          const av = s.avatar_url
+            ? `<img src="${esc(s.avatar_url)}" class="thumb-ref" alt="Gốc" />`
+            : `<span class="thumb-empty">--</span>`;
+          const facePill =
+            s.num_samples > 0
+              ? `<span class="badge-ok">${s.num_samples} góc</span>`
+              : `<span class="badge-muted">Chưa có ảnh</span>`;
+          return `
+            <tr>
+              <td>${av}</td>
+              <td>
+                <div style="font-weight:700;color:#20328f">${esc(s.full_name)}</div>
+                <div style="font-size:11.5px;color:#64748b"><strong style="color:#e31e24">${esc(
+                  s.student_id
+                )}</strong> ${s.class_name ? "&bull; " + esc(s.class_name) : ""}</div>
+              </td>
+              <td style="text-align:center">${facePill}</td>
+              <td style="text-align:right;white-space:nowrap">
+                <button type="button" class="btn btn-outline btn-sm btn-manual-chk" data-sid="${esc(
+                  s.student_id
+                )}">Điểm danh tay</button>
+              </td>
+            </tr>`;
+        })
+        .join("");
+
+      aTbody.querySelectorAll(".btn-manual-chk").forEach((btn) => {
+        btn.addEventListener("click", async () => {
+          try {
+            const res = await apiJson("/api/attendance/manual", {
+              method: "POST",
+              body: JSON.stringify({ student_id: btn.dataset.sid }),
+            });
+            showToast(res.message);
+            refreshDashboard();
+          } catch (err) {
+            showToast(err.message, true);
+          }
+        });
+      });
+    }
+  }
+
+  $("live-export-class").addEventListener("change", () => {
+    renderLiveTables(allStudents, todayAttendance);
+  });
+
+  // Camera toolbar controls
+  $("btn-cam-toggle").addEventListener("click", async () => {
+    try {
+      const paused = dashboardData?.camera?.paused;
+      const res = await apiJson("/api/camera/control", {
+        method: "POST",
+        body: JSON.stringify({ running: Boolean(paused) }),
+      });
+      showToast(res.message);
+      refreshDashboard();
+    } catch (err) {
+      showToast(err.message, true);
+    }
+  });
+
+  $("btn-cam-fullscreen").addEventListener("click", () => {
+    const stage = $("live-video-stage");
+    if (stage.requestFullscreen) stage.requestFullscreen();
+  });
+
+  [
+    ["btn-toggle-mode", "/api/toggle_mode"],
+    ["btn-toggle-clahe", "/api/toggle_clahe"],
+    ["btn-toggle-detector", "/api/toggle_detector"],
+    ["btn-toggle-debug", "/api/toggle_debug"],
+    ["btn-calibrate-70", "/api/calibrate_70cm"],
+  ].forEach(([btnId, endpoint]) => {
+    $(btnId).addEventListener("click", async () => {
+      try {
+        const res = await apiJson(endpoint, { method: "POST" });
+        showToast(res.message);
+        refreshDashboard();
+      } catch (err) {
+        showToast(err.message, true);
+      }
+    });
+  });
+
+  $("btn-export-today-xlsx").addEventListener("click", () => {
+    const cls = $("live-export-class").value || "ALL";
+    window.open(`/api/export_xlsx?class_name=${encodeURIComponent(cls)}`, "_blank");
+  });
+
+  $("btn-reset-today").addEventListener("click", async () => {
+    if (!confirm("Xóa toàn bộ lượt điểm danh hôm nay để kiểm thử lại?")) return;
+    try {
+      const res = await apiJson("/api/attendance/clear", { method: "DELETE" });
+      showToast(res.message);
+      refreshDashboard();
+    } catch (err) {
+      showToast(err.message, true);
+    }
+  });
+
+  // ---------------- Tab 2: Interactive 5-Pose Enrollment & Photo Upload ----------------
+  function populateRosterDatalist(students) {
+    const dl = $("roster-datalist");
+    if (!dl) return;
+    dl.innerHTML = students
+      .map(
+        (s) =>
+          `<option value="${esc(s.student_id)}">${esc(s.full_name)} ${
+            s.class_name ? "(" + esc(s.class_name) + ")" : ""
+          }</option>`
+      )
+      .join("");
+  }
+
+  function syncEnrollLookup() {
+    const sid = $("enr-sid").value.trim().toUpperCase();
+    const badge = $("enr-lookup-badge");
+    if (!sid) {
+      badge.textContent = "";
+      return;
+    }
+    const found = allStudents.find((s) => s.student_id === sid);
+    if (found) {
+      $("enr-name").value = found.full_name;
+      $("enr-class").value = found.class_name || "";
+      badge.style.color = "#16a34a";
+      badge.textContent =
+        found.num_samples > 0
+          ? `Đã có trong danh sách: ${found.full_name} (đang có ${found.num_samples} mẫu — chụp mới sẽ cập nhật đè)`
+          : `Đã khớp danh sách lớp: ${found.full_name}`;
+    } else {
+      badge.style.color = "#20328f";
+      badge.textContent = "MSV mới chưa có trong danh sách — Nhập Họ tên bên dưới để tự thêm mới & thu thập luôn.";
+    }
+  }
+
+  $("enr-sid").addEventListener("input", syncEnrollLookup);
+
+  function renderPoseSlots(stepIdx, thumbs, isActive) {
+    for (let i = 0; i < 5; i++) {
+      const slot = $(`pslot-${i}`);
+      if (!slot) continue;
+      const hasThumb = thumbs && thumbs[i];
+      if (hasThumb) {
+        slot.className = "pose-slot done";
+        slot.innerHTML = `<img src="${thumbs[i]}" class="pose-slot-img" alt="Góc ${i + 1}" /><div class="pose-slot-lbl">${POSE_LABELS[i]}</div>`;
+      } else if (isActive && i === stepIdx) {
+        slot.className = "pose-slot active";
+        slot.innerHTML = `<div class="pose-slot-lbl">${POSE_LABELS[i]}</div>`;
+      } else {
+        slot.className = "pose-slot";
+        slot.innerHTML = `<div class="pose-slot-lbl">${POSE_LABELS[i]}</div>`;
+      }
+    }
+  }
+
+  function startEnrollPolling() {
+    if (enrollPollTimer) clearInterval(enrollPollTimer);
+    enrollPollTimer = setInterval(async () => {
+      try {
+        const st = await apiJson("/api/enroll/session/status");
+        renderPoseSlots(st.step_idx, st.thumbs, st.active);
+        const pill = $("enroll-step-pill");
+        const hint = $("enroll-live-hint");
+        const ctrls = $("enroll-active-controls");
+
+        if (st.active) {
+          pill.className = st.hint_ok ? "badge-ok" : "badge-class";
+          pill.textContent = `Góc ${st.step_idx + 1}/${st.total_steps}: ${st.step_short}`;
+          hint.textContent = st.status_hint || st.instruction;
+          ctrls.classList.remove("hidden");
+        } else {
+          ctrls.classList.add("hidden");
+          clearInterval(enrollPollTimer);
+          enrollPollTimer = null;
+          if (st.done) {
+            pill.className = "badge-ok";
+            pill.textContent = "Hoàn tất 5/5 góc";
+            hint.textContent = st.result_message;
+            showToast(st.result_message || "Đã lưu đủ 5 góc mặt thành công!");
+            refreshDashboard();
+          } else {
+            pill.className = "badge-muted";
+            pill.textContent = "Chờ chọn SV";
+          }
+        }
+      } catch (_) {}
+    }, 350);
+  }
+
+  $("btn-start-guided-enroll").addEventListener("click", async () => {
+    const sid = $("enr-sid").value.trim().toUpperCase();
+    const name = $("enr-name").value.trim();
+    const cname = $("enr-class").value.trim();
+    if (!sid) {
+      showToast("Vui lòng nhập Mã số sinh viên (MSV)!", true);
+      $("enr-sid").focus();
+      return;
+    }
+    try {
+      const res = await apiJson("/api/enroll/session/start", {
+        method: "POST",
+        body: JSON.stringify({ student_id: sid, full_name: name, class_name: cname }),
+      });
+      renderPoseSlots(0, [], true);
+      $("enroll-active-controls").classList.remove("hidden");
+      showToast(res.message);
+      startEnrollPolling();
+    } catch (err) {
+      showToast(err.message, true);
+    }
+  });
+
+  $("btn-enroll-snap-now").addEventListener("click", () => {
+    apiJson("/api/enroll/session/snap", { method: "POST" }).catch(() => {});
+  });
+  $("btn-enroll-reset").addEventListener("click", () => {
+    apiJson("/api/enroll/session/reset", { method: "POST" }).catch(() => {});
+  });
+  $("btn-enroll-cancel").addEventListener("click", async () => {
+    await apiJson("/api/enroll/session/cancel", { method: "POST" }).catch(() => {});
+    if (enrollPollTimer) clearInterval(enrollPollTimer);
+    renderPoseSlots(0, [], false);
+    $("enroll-active-controls").classList.add("hidden");
+    $("enroll-step-pill").className = "badge-muted";
+    $("enroll-step-pill").textContent = "Đã hủy";
+  });
+
+  $("btn-upload-enroll").addEventListener("click", async () => {
+    const sid = $("enr-sid").value.trim().toUpperCase();
+    const name = $("enr-name").value.trim();
+    const cname = $("enr-class").value.trim();
+    const files = $("enr-upload-files").files;
+    if (!sid || !files || !files.length) {
+      showToast("Vui lòng nhập MSV và chọn ít nhất 1 ảnh chân dung!", true);
+      return;
+    }
+    const btn = $("btn-upload-enroll");
+    btn.disabled = true;
+    btn.textContent = "Đang trích xuất Face ID...";
+    try {
+      const fd = new FormData();
+      fd.append("student_id", sid);
+      fd.append("full_name", name);
+      fd.append("class_name", cname);
+      for (const f of files) fd.append("files", f);
+      const res = await apiJson("/api/enroll_upload", { method: "POST", body: fd });
+      $("enr-upload-files").value = "";
+      showToast(res.message);
+      refreshDashboard();
+    } catch (err) {
+      showToast(err.message, true);
+    } finally {
+      btn.disabled = false;
+      btn.textContent = "Trích xuất Face ID từ Ảnh tải lên";
+    }
+  });
+
+  // Helper to jump from Roster row directly into Tab 2 pre-filled with that student
+  function jumpToEnrollStudent(student) {
+    $("enr-sid").value = student.student_id;
+    $("enr-name").value = student.full_name;
+    $("enr-class").value = student.class_name || "";
+    syncEnrollLookup();
+    switchSection("enroll");
+  }
+
+  // ---------------- Tab 3: Student Roster Management ----------------
+  function getFilteredRoster() {
+    const cls = $("filter-class").value || "ALL";
+    const status = $("filter-status").value || "ALL";
+    const qSid = stripVi($("quick-mssv").value.trim());
+    const qName = stripVi($("search-name").value.trim());
+
+    return allStudents.filter((s) => {
+      if (cls !== "ALL" && (s.class_name || "") !== cls) return false;
+      if (status === "HAS_FACE" && !(s.num_samples > 0)) return false;
+      if (status === "NO_FACE" && s.num_samples > 0) return false;
+      if (status === "PRESENT" && !s.last_checkin_time) return false;
+      if (status === "ABSENT" && s.last_checkin_time) return false;
+      if (qSid && !stripVi(s.student_id).includes(qSid)) return false;
+      if (qName && !stripVi(s.full_name).includes(qName) && !stripVi(s.student_id).includes(qName)) {
+        return false;
+      }
+      return true;
+    });
+  }
+
+  function renderRosterTable() {
+    const validIds = new Set(allStudents.map((s) => s.student_id));
+    Array.from(selectedIds).forEach((id) => {
+      if (!validIds.has(id)) selectedIds.delete(id);
+    });
+
+    const filtered = getFilteredRoster();
+    const rawMssv = $("quick-mssv").value.trim();
+    $("roster-count-label").textContent = `${filtered.length} / ${allStudents.length} SV`;
+
+    const delBtn = $("btn-delete-selected");
+    if (selectedIds.size > 0) {
+      delBtn.textContent = `Xóa đã chọn (${selectedIds.size})`;
+      delBtn.classList.remove("hidden");
+      $("selection-summary").innerHTML = `Đã chọn <strong style="color:#20328f">${selectedIds.size} SV</strong>`;
+    } else {
+      delBtn.classList.add("hidden");
+      $("selection-summary").textContent = `Đang hiển thị ${filtered.length} SV`;
+    }
+
+    $("chk-select-all").checked =
+      filtered.length > 0 && filtered.every((s) => selectedIds.has(s.student_id));
+
+    const tbody = $("roster-tbody");
+    if (!filtered.length) {
+      tbody.innerHTML = `<tr><td colspan="9" style="padding:40px 12px;text-align:center;color:#94a3b8">Chưa có sinh viên nào khớp bộ lọc. Hãy bấm "+ Nhập hàng loạt" để tải file Excel danh sách lớp!</td></tr>`;
+      return;
+    }
+
+    tbody.innerHTML = filtered
+      .map((s, idx) => {
+        const checked = selectedIds.has(s.student_id);
+        const av = s.avatar_url
+          ? `<img src="${esc(s.avatar_url)}?n=${s.num_samples}" class="thumb-ref btn-view-samples" data-idx="${idx}" style="cursor:pointer" title="Xem các góc ảnh đã chụp" alt="${esc(
+              s.student_id
+            )}" />`
+          : `<span class="thumb-empty">--</span>`;
+        const faceBadge =
+          s.num_samples > 0
+            ? `<span class="badge-ok">${s.num_samples} góc</span>`
+            : `<span class="badge-muted">Chưa thu thập</span>`;
+        const checkinBadge = s.last_checkin_time
+          ? `<span class="badge-ok">${esc(String(s.last_checkin_time).slice(-8))}</span>`
+          : `<span class="badge-miss">Chưa điểm danh</span>`;
+
+        return `
+          <tr class="${checked ? "row-selected" : ""}">
+            <td style="text-align:center">
+              <input type="checkbox" class="chk-row" data-sid="${esc(s.student_id)}" ${
+          checked ? "checked" : ""
+        } />
+            </td>
+            <td style="text-align:center;color:#64748b;font-weight:600">${idx + 1}</td>
+            <td>${av}</td>
+            <td style="font-weight:700;color:#20328f">${highlightSid(s.student_id, rawMssv)}</td>
+            <td style="font-weight:600">${esc(s.full_name)}</td>
+            <td>${s.class_name ? `<span class="badge-class">${esc(s.class_name)}</span>` : "--"}</td>
+            <td style="text-align:center">${faceBadge}</td>
+            <td style="text-align:center">${checkinBadge}</td>
+            <td style="text-align:center;white-space:nowrap">
+              <button type="button" class="btn btn-outline btn-sm btn-row-enroll" data-idx="${idx}">Chụp mặt</button>
+              <button type="button" class="btn btn-outline btn-sm btn-row-edit" data-idx="${idx}">Sửa</button>
+              <button type="button" class="btn btn-danger-outline btn-sm btn-row-del" data-sid="${esc(
+                s.student_id
+              )}" data-name="${esc(s.full_name)}">Xóa</button>
+            </td>
+          </tr>`;
+      })
+      .join("");
+
+    tbody.querySelectorAll(".chk-row").forEach((chk) => {
+      chk.addEventListener("change", () => {
+        if (chk.checked) selectedIds.add(chk.dataset.sid);
+        else selectedIds.delete(chk.dataset.sid);
+        renderRosterTable();
+      });
+    });
+
+    tbody.querySelectorAll(".btn-view-samples").forEach((img) => {
+      img.addEventListener("click", () => {
+        const s = filtered[Number(img.dataset.idx)];
+        openPhotoModal({
+          title: `${s.full_name} (${s.student_id})`,
+          meta: `Lớp: ${s.class_name || "N/A"} • Đã lưu ${s.num_samples} góc khuôn mặt`,
+          refUrl: s.avatar_url,
+          snapUrl: s.avatar_url,
+          sampleUrls: s.sample_urls || [],
+        });
+      });
+    });
+
+    tbody.querySelectorAll(".btn-row-enroll").forEach((btn) => {
+      btn.addEventListener("click", () => jumpToEnrollStudent(filtered[Number(btn.dataset.idx)]));
+    });
+
+    tbody.querySelectorAll(".btn-row-edit").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const s = filtered[Number(btn.dataset.idx)];
+        $("add-sid").value = s.student_id;
+        $("add-name").value = s.full_name;
+        $("add-class").value = s.class_name || "";
+        $("add-name").focus();
+      });
+    });
+
+    tbody.querySelectorAll(".btn-row-del").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const sid = btn.dataset.sid;
+        if (!confirm(`Xóa sinh viên ${btn.dataset.name} (${sid}) và toàn bộ ảnh khuôn mặt?`)) return;
+        try {
+          await apiJson(`/api/students/${encodeURIComponent(sid)}`, { method: "DELETE" });
+          selectedIds.delete(sid);
+          showToast(`Đã xóa sinh viên ${sid}.`);
+          refreshDashboard();
+        } catch (err) {
+          showToast(err.message, true);
+        }
+      });
+    });
+  }
+
+  ["filter-class", "filter-status"].forEach((id) =>
+    $(id).addEventListener("change", renderRosterTable)
+  );
+  ["quick-mssv", "search-name"].forEach((id) =>
+    $(id).addEventListener("input", renderRosterTable)
+  );
+
+  $("chk-select-all").addEventListener("change", (e) => {
+    const filtered = getFilteredRoster();
+    filtered.forEach((s) => {
+      if (e.target.checked) selectedIds.add(s.student_id);
+      else selectedIds.delete(s.student_id);
+    });
+    renderRosterTable();
+  });
+
+  $("btn-delete-selected").addEventListener("click", async () => {
+    const ids = Array.from(selectedIds);
+    if (!ids.length) return;
+    if (!confirm(`Bạn có chắc muốn xóa ${ids.length} sinh viên đã chọn?`)) return;
+    try {
+      const res = await apiJson("/api/students/bulk_delete", {
+        method: "POST",
+        body: JSON.stringify({ student_ids: ids }),
+      });
+      selectedIds.clear();
+      showToast(res.message);
+      refreshDashboard();
+    } catch (err) {
+      showToast(err.message, true);
+    }
+  });
+
+  async function saveQuickStudent() {
+    const sid = $("add-sid").value.trim().toUpperCase();
+    const name = $("add-name").value.trim();
+    const cname = $("add-class").value.trim();
+    if (!sid || !name) {
+      showToast("Vui lòng nhập đủ Mã SV và Họ tên!", true);
+      return;
+    }
+    try {
+      const res = await apiJson("/api/students", {
+        method: "POST",
+        body: JSON.stringify({ student_id: sid, full_name: name, class_name: cname }),
+      });
+      $("add-sid").value = "";
+      $("add-name").value = "";
+      showToast(res.message);
+      refreshDashboard();
+    } catch (err) {
+      showToast(err.message, true);
+    }
+  }
+
+  $("btn-quick-save-student").addEventListener("click", saveQuickStudent);
+  ["add-sid", "add-name", "add-class"].forEach((id) => {
+    $(id).addEventListener("keydown", (e) => {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        saveQuickStudent();
+      }
+    });
+  });
+
+  async function exportRosterPackage(format) {
+    const visibleIds = getFilteredRoster().map((s) => s.student_id);
+    const ids = selectedIds.size > 0 ? Array.from(selectedIds) : visibleIds;
+    try {
+      const resp = await fetch("/api/students/export", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ format, student_ids: ids }),
+      });
+      if (!resp.ok) throw new Error("Không thể xuất dữ liệu.");
+      const disp = resp.headers.get("Content-Disposition") || "";
+      const m = disp.match(/filename="([^"]+)"/);
+      const filename = m ? m[1] : `DuLieu_Lop.${format}`;
+      const blob = await resp.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+    } catch (err) {
+      showToast(err.message, true);
+    }
+  }
+
+  $("btn-export-zip").addEventListener("click", () => exportRosterPackage("zip"));
+  $("btn-export-roster-xlsx").addEventListener("click", () => exportRosterPackage("xlsx"));
+
+  // ---------------- Bulk Import Modal ----------------
+  const bulkModal = $("bulk-modal");
+  const bulkInput = $("bulk-files-input");
+  const bulkDrop = $("bulk-dropzone");
+
+  $("btn-open-bulk-modal").addEventListener("click", () => {
+    $("bulk-result-box").classList.add("hidden");
+    bulkModal.classList.remove("hidden");
+  });
+  $("btn-close-bulk").addEventListener("click", () => bulkModal.classList.add("hidden"));
+  bulkModal.addEventListener("click", (e) => {
+    if (e.target === bulkModal) bulkModal.classList.add("hidden");
+  });
+
+  function setBulkFiles(list) {
+    selectedBulkFiles = Array.from(list || []);
+    const info = $("bulk-files-info");
+    const runBtn = $("btn-run-bulk");
+    if (!selectedBulkFiles.length) {
+      info.textContent = "Chấp nhận .xlsx, .zip, .jpg, .png, .webp (chọn nhiều tệp cùng lúc)";
+      runBtn.disabled = true;
+      return;
+    }
+    const names = selectedBulkFiles.slice(0, 3).map((f) => f.name).join(", ");
+    const more = selectedBulkFiles.length > 3 ? ` (+${selectedBulkFiles.length - 3} tệp)` : "";
+    info.innerHTML = `<strong style="color:#20328f">Đã chọn ${selectedBulkFiles.length} tệp:</strong> ${esc(
+      names + more
+    )}`;
+    runBtn.disabled = false;
+  }
+
+  bulkInput.addEventListener("change", () => setBulkFiles(bulkInput.files));
+  bulkDrop.addEventListener("dragover", (e) => {
+    e.preventDefault();
+    bulkDrop.classList.add("dragover");
+  });
+  bulkDrop.addEventListener("dragleave", () => bulkDrop.classList.remove("dragover"));
+  bulkDrop.addEventListener("drop", (e) => {
+    e.preventDefault();
+    bulkDrop.classList.remove("dragover");
+    if (e.dataTransfer?.files?.length) setBulkFiles(e.dataTransfer.files);
+  });
+
+  $("btn-run-bulk").addEventListener("click", async () => {
+    if (!selectedBulkFiles.length) return;
+    const btn = $("btn-run-bulk");
+    const box = $("bulk-result-box");
+    btn.disabled = true;
+    btn.textContent = `Đang xử lý ${selectedBulkFiles.length} tệp...`;
+    box.classList.add("hidden");
+
+    try {
+      const fd = new FormData();
+      selectedBulkFiles.forEach((f) => fd.append("files", f));
+      fd.append("default_class", $("bulk-default-class").value.trim());
+      fd.append("force_class", $("bulk-force-class").checked ? "true" : "false");
+
+      const res = await apiJson("/api/bulk_import", { method: "POST", body: fd });
+      const r = res.report;
+      box.style.background = "#ecfdf5";
+      box.style.border = "1px solid #bbf7d0";
+      box.style.color = "#15803d";
+      box.innerHTML = `
+        <div style="font-weight:700">${esc(res.message)}</div>
+        ${
+          r.errors && r.errors.length
+            ? `<div style="margin-top:4px;color:#b45309">Lưu ý (${r.errors.length}): ${esc(
+                r.errors.slice(0, 3).join(" | ")
+              )}</div>`
+            : ""
+        }`;
+      box.classList.remove("hidden");
+      bulkInput.value = "";
+      setBulkFiles([]);
+      refreshDashboard();
+    } catch (err) {
+      box.style.background = "#fef2f2";
+      box.style.border = "1px solid #fecaca";
+      box.style.color = "#e31e24";
+      box.textContent = err.message;
+      box.classList.remove("hidden");
+      btn.disabled = false;
+    } finally {
+      btn.textContent = "Bắt đầu nạp dữ liệu vào hệ thống";
+    }
+  });
+
+  // ---------------- Tab 4: History & CV Settings ----------------
+  function renderHistoryDateChips(dates, todayStr) {
+    const wrap = $("hist-dates-chips");
+    if (!wrap) return;
+    if (!dates.length) {
+      wrap.innerHTML = `<span class="badge-muted">Chưa có lịch sử lưu trữ các buổi trước</span>`;
+      return;
+    }
+    wrap.innerHTML = dates
+      .slice(0, 12)
+      .map(
+        (d) => `
+        <button type="button" class="btn btn-sm ${
+          d.session_date === historyDate ? "btn-primary" : "btn-outline"
+        } btn-hist-chip" data-date="${esc(d.session_date)}">
+          ${esc(d.session_date)} (${d.present_students} SV)
+        </button>`
+      )
+      .join("");
+    wrap.querySelectorAll(".btn-hist-chip").forEach((b) => {
+      b.addEventListener("click", () => {
+        historyDate = b.dataset.date;
+        $("hist-date-input").value = historyDate;
+        loadHistoryForDate(historyDate);
+      });
+    });
+  }
+
+  async function loadHistoryForDate(dateStr) {
+    if (!dateStr) return;
+    historyDate = dateStr;
+    try {
+      const data = await apiJson(`/api/dashboard?session_date=${encodeURIComponent(dateStr)}`);
+      renderHistoryDateChips(data.session_dates || [], data.today);
+      const logs = data.attendance || [];
+      const tbody = $("hist-logs-tbody");
+      if (!logs.length) {
+        tbody.innerHTML = `<tr><td colspan="5" style="padding:36px 12px;text-align:center;color:#94a3b8">Không có lượt điểm danh nào trong ngày ${esc(
+          dateStr
+        )}.</td></tr>`;
+        return;
+      }
+      tbody.innerHTML = logs
+        .map((r, idx) => {
+          const av = r.snapshot_url
+            ? `<img src="${esc(r.snapshot_url)}" class="thumb-snap" style="cursor:pointer" data-idx="${idx}" alt="Ảnh" />`
+            : r.avatar_url
+            ? `<img src="${esc(r.avatar_url)}" class="thumb-ref" alt="Ảnh" />`
+            : `<span class="thumb-empty">--</span>`;
+          return `
+            <tr>
+              <td>${av}</td>
+              <td>
+                <div style="font-weight:700;color:#20328f">${esc(r.full_name)}</div>
+                <div style="font-size:11.5px;color:#e31e24;font-weight:700">${esc(r.student_id)}</div>
+              </td>
+              <td>${r.class_name ? `<span class="badge-class">${esc(r.class_name)}</span>` : "--"}</td>
+              <td><span class="badge-ok">${esc(r.greeting_type)}</span></td>
+              <td style="text-align:right;font-weight:600">${esc(r.checkin_time)}</td>
+            </tr>`;
+        })
+        .join("");
+
+      tbody.querySelectorAll("img[data-idx]").forEach((im) => {
+        im.addEventListener("click", () => {
+          const r = logs[Number(im.dataset.idx)];
+          openPhotoModal({
+            title: `${r.full_name} (${r.student_id})`,
+            meta: `Ngày: ${r.checkin_time}`,
+            refUrl: r.avatar_url,
+            snapUrl: r.snapshot_url || r.avatar_url,
+            sampleUrls: [],
+          });
+        });
+      });
+    } catch (err) {
+      showToast(err.message, true);
+    }
+  }
+
+  $("hist-date-input").addEventListener("change", (e) => loadHistoryForDate(e.target.value));
+  $("btn-hist-export-xlsx").addEventListener("click", () => {
+    const d = $("hist-date-input").value || historyDate;
+    window.open(`/api/export_xlsx?session_date=${encodeURIComponent(d)}`, "_blank");
+  });
+  $("btn-hist-export-csv").addEventListener("click", () => {
+    const d = $("hist-date-input").value || historyDate;
+    window.open(`/api/export_csv?session_date=${encodeURIComponent(d)}`, "_blank");
+  });
+
+  function fillSettingsForm(data) {
+    const cv = data.cv_state;
+    $("cfg-session-name").value = data.session_name || "";
+    $("cfg-cam-source").value = String(data.camera.source || "0");
+    $("cfg-threshold").value = cv.cosine_threshold;
+    $("cfg-cooldown").value = cv.cooldown_seconds;
+    $("cfg-min-dist").value = cv.min_dist_cm;
+    $("cfg-max-dist").value = cv.max_dist_cm;
+    $("cfg-sound").checked = Boolean(cv.sound_enabled);
+    $("cfg-snapshots").checked = Boolean(cv.save_snapshots);
+    $("cfg-bg-wakeup").checked = Boolean(cv.bg_wakeup_enabled);
+  }
+
+  $("btn-apply-cam-source").addEventListener("click", async () => {
+    try {
+      const src = $("cfg-cam-source").value;
+      const res = await apiJson("/api/camera/control", {
+        method: "POST",
+        body: JSON.stringify({ running: true, source: src }),
+      });
+      showToast(res.message);
+      refreshDashboard();
+    } catch (err) {
+      showToast(err.message, true);
+    }
+  });
+
+  $("btn-save-settings").addEventListener("click", async () => {
+    try {
+      const res = await apiJson("/api/settings", {
+        method: "POST",
+        body: JSON.stringify({
+          session_name: $("cfg-session-name").value,
+          cosine_threshold: parseFloat($("cfg-threshold").value),
+          cooldown_seconds: parseInt($("cfg-cooldown").value, 10),
+          min_dist_cm: parseFloat($("cfg-min-dist").value),
+          max_dist_cm: parseFloat($("cfg-max-dist").value),
+          sound_enabled: $("cfg-sound").checked,
+          save_snapshots: $("cfg-snapshots").checked,
+          bg_wakeup_enabled: $("cfg-bg-wakeup").checked,
+        }),
+      });
+      showToast(res.message);
+      refreshDashboard();
+    } catch (err) {
+      showToast(err.message, true);
+    }
+  });
+
+  $("btn-rebuild-db").addEventListener("click", async () => {
+    try {
+      const res = await apiJson("/api/rebuild_db", { method: "POST" });
+      showToast(res.message);
+      refreshDashboard();
+    } catch (err) {
+      showToast(err.message, true);
+    }
+  });
+
+  // ---------------- Photo Comparison & 5-Angle Gallery Modal ----------------
+  const pModal = $("photo-modal");
+  function openPhotoModal({ title, meta, refUrl, snapUrl, sampleUrls }) {
+    $("pmodal-title").textContent = title;
+    $("pmodal-meta").textContent = meta;
+    $("pmodal-ref-img").src = refUrl || snapUrl || "";
+    $("pmodal-snap-img").src = snapUrl || refUrl || "";
+
+    const sWrap = $("pmodal-samples-wrap");
+    const sGrid = $("pmodal-samples-grid");
+    if (sampleUrls && sampleUrls.length > 0) {
+      sGrid.innerHTML = sampleUrls
+        .map(
+          (u, idx) =>
+            `<img src="${esc(u)}" alt="Mẫu ${idx + 1}" style="width:100%;aspect-ratio:1/1;object-fit:cover;border-radius:8px;border:1.5px solid #bfd0f2" />`
+        )
+        .join("");
+      sWrap.classList.remove("hidden");
+    } else {
+      sWrap.classList.add("hidden");
+    }
+    pModal.classList.remove("hidden");
+  }
+
+  $("btn-close-pmodal").addEventListener("click", () => pModal.classList.add("hidden"));
+  pModal.addEventListener("click", (e) => {
+    if (e.target === pModal) pModal.classList.add("hidden");
+  });
+
+  // ---------------- Boot ----------------
+  refreshDashboard();
+  setInterval(refreshDashboard, 2000);
+})();
