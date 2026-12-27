@@ -15,9 +15,7 @@ Instead of using an off-the-shelf library that recognizes everyone in the frame,
 
 3. **Distance gating with the pinhole camera model:** The real distance is estimated as
 
-   ```math
-   Z_c = \frac{f_x \cdot W_{\text{real}}}{w_{\text{px}}}
-   ```
+   $`Z_c = \frac{f_x \cdot W_{\text{real}}}{w_{\text{px}}}`$
 
    Only faces within `40–145 cm` are processed, which excludes students sitting farther away.
 
@@ -27,9 +25,7 @@ Instead of using an off-the-shelf library that recognizes everyone in the frame,
    - A hand skin mask is extracted around the shoulders and temples. The optical flow field $`(u, v)`$ is used to detect the alternating horizontal motion of a wave.
    - **Blocking proxy attendance with a photo on a phone:** The system compares the hand velocity with the face box velocity. A photo moved as a rigid body satisfies the condition below and triggers a **`SPOOFING BLOCKED`** warning.
 
-     ```math
-     \overline{\mathbf{u}}_{\mathrm{hand}}(t) \approx \overline{\mathbf{u}}_{\mathrm{face}}(t)
-     ```
+     $`\overline{\mathbf{u}}_{\mathrm{hand}}(t) \approx \overline{\mathbf{u}}_{\mathrm{face}}(t)`$
 
 6. **Frame selection, alignment and matching (`Laplacian/Sobel`, `5-Point Landmarks`, `SFace 128-D + FLANN KD-Tree`):**
    - Motion-blurred frames are discarded, and tilted faces are aligned to a standard `112×112` crop with a similarity affine transform.
@@ -38,7 +34,7 @@ Instead of using an off-the-shelf library that recognizes everyone in the frame,
 
 ---
 
-## Quick Start on the MSI Gaming GF63
+## Quick Start 
 *For data collection sessions and demos*
 
 ### Step 1: Clone the project and set up the environment
