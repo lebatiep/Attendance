@@ -364,7 +364,6 @@ class AttendanceDatabase:
             "STT",
             "MSSV",
             "Họ và Tên",
-            "Lớp",
             "Trạng thái",
             "Thời gian điểm danh",
             "Độ tương đồng Cosine",
@@ -391,7 +390,7 @@ class AttendanceDatabase:
                 dist = ""
                 gmode = ""
             rows_data.append(
-                [idx, sid, st["full_name"], st["class_name"], status, ctime, cscore, dist, gmode]
+                [idx, sid, st["full_name"], status, ctime, cscore, dist, gmode]
             )
 
         # 1. Ghi CSV UTF-8-SIG
@@ -407,7 +406,7 @@ class AttendanceDatabase:
 
         title_font = Font(name="Segoe UI", size=13, bold=True, color="FFFFFF")
         title_fill = PatternFill(start_color="1E3A5F", end_color="1E3A5F", fill_type="solid")
-        ws.merge_cells("A1:I1")
+        ws.merge_cells("A1:H1")
         ws["A1"] = f"BÁO CÁO ĐIỂM DANH LỚP HỌC - NGÀY {date_str} (Có mặt: {present_cnt}/{len(students)})"
         ws["A1"].font = title_font
         ws["A1"].fill = title_fill
@@ -428,15 +427,15 @@ class AttendanceDatabase:
 
         for r_idx, row_vals in enumerate(rows_data, start=3):
             ws.append(row_vals)
-            status_cell = ws.cell(row=r_idx, column=5)
-            if row_vals[4] == "CÓ MẶT":
+            status_cell = ws.cell(row=r_idx, column=4)
+            if row_vals[3] == "CÓ MẶT":
                 status_cell.fill = ok_fill
                 status_cell.font = Font(name="Segoe UI", size=10, bold=True, color="137333")
             else:
                 status_cell.fill = miss_fill
                 status_cell.font = Font(name="Segoe UI", size=10, bold=True, color="C5221F")
 
-        col_widths = [6, 14, 26, 14, 14, 22, 20, 18, 18]
+        col_widths = [6, 14, 28, 14, 22, 20, 18, 18]
         for i, w in enumerate(col_widths, start=1):
             col_letter = chr(ord("A") + i - 1)
             ws.column_dimensions[col_letter].width = w

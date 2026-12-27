@@ -213,7 +213,7 @@ def _render_enroll_hud(
 
     draw.text(
         (28, 12),
-        f"THU THẬP KHUÔN MẶT  |  {full_name}  (MSV: {student_id} - Lớp: {class_name or 'N/A'})",
+        f"THU THẬP KHUÔN MẶT  |  {full_name}  (MSV: {student_id})",
         font=_get_font(19, True),
         fill=(140, 220, 255),
     )

@@ -1,300 +1,300 @@
-# Hệ thống Điểm danh Khuôn mặt Tương tác "Bước tới & Chào Camera"
-### *Interactive Greeting & Active Liveness Face Attendance System (100% Offline Desktop & USTH ERP Web Portal)*
+# Interactive Greeting & Active Liveness Face Attendance System
+### *100% Offline Real-Time Computer Vision Kiosk (`1280×720`) & USTH ERP Web Management Portal*
 
-Hệ thống điểm danh sinh trắc học thời gian thực kết hợp **Kiosk Tương tác Desktop (`1280×720` chuẩn máy chiếu HDMI)** và **Cổng Quản trị Web chuẩn giao diện ERP USTH**, vận hành **hoàn toàn Offline 100%** trên máy cục bộ (không phụ thuộc Internet, CDN, đám mây hay mạng LAN/Wi-Fi).
+A real-time biometric classroom attendance platform combining an **HDMI-ready Desktop Kiosk (`1280×720`)** and a **USTH ERP-inspired Offline Web Portal**, engineered to run **100% offline on local CPU hardware** (zero Internet, zero external CDNs, zero cloud APIs, and zero LAN/Wi-Fi dependency).
 
-Thay vì sử dụng một thư viện nhận diện hộp đen quét bừa mọi người đi ngang qua phía sau và dễ bị điểm danh hộ bằng ảnh điện thoại, hệ thống xây dựng **chuỗi Pipeline Thị giác Máy tính 6 tầng** đạt tốc độ **30–70+ FPS trên CPU laptop** (tối ưu cho **MSI Gaming GF63 Thin**), tích hợp **chống giả mạo chủ động bằng dòng quang học (Active Hand-Wave Optical Flow Anti-Spoofing)**, **thu thập khuôn mặt 5 hướng có mũi tên dẫn hướng**, và **quản lý danh sách lớp đồng bộ hai chiều với Excel (`.xlsx`)**.
-
----
-
-## Mục lục
-1. [Kiến trúc Hệ thống Tổng thể](#1-kiến-trúc-hệ-thống-tổng-thể)
-2. [Chi tiết Pipeline Thị giác Máy tính 6 Tầng](#2-chi-tiết-pipeline-thị-giác-máy-tính-6-tầng)
-3. [Các Công nghệ, Mô hình AI, Thuật toán & Nguồn Trích dẫn](#3-các-công-nghệ-mô-hình-ai-thuật-toán--nguồn-trích-dẫn)
-4. [Cấu trúc Thư mục Dự án](#4-cấu-trúc-thư-mục-dự-án)
-5. [Hướng dẫn Cài đặt & Sử dụng](#5-hướng-dẫn-cài-đặt--sử-dụng)
-6. [Thực nghiệm Định lượng & Kiểm thử Tự động](#6-thực-nghiệm-định-lượng--kiểm-thử-tự-động)
+Instead of relying on a black-box face recognition wrapper that indiscriminately scans passers-by in the background and remains vulnerable to mobile photo/video replay spoofing, this project implements an explicit **6-Stage Computer Vision Pipeline** achieving **30–70+ FPS on standard laptop CPUs** (optimized for **MSI Gaming GF63 Thin**). It integrates **Active Hand-Wave Optical Flow Anti-Spoofing**, **arrow-guided 5-pose biometric enrollment**, and **bi-directional Excel (`.xlsx`) & ZIP roster management**.
 
 ---
 
-## 1. Kiến trúc Hệ thống Tổng thể
+## Table of Contents
+1. [System Architecture](#1-system-architecture)
+2. [Six-Stage Computer Vision Pipeline](#2-six-stage-computer-vision-pipeline)
+3. [Technologies, Pre-trained Models, Algorithms & Citations](#3-technologies-pre-trained-models-algorithms--citations)
+4. [Project Structure](#4-project-structure)
+5. [Installation & Quick Start](#5-installation--quick-start)
+6. [Quantitative Benchmarks & Automated Testing](#6-quantitative-benchmarks--automated-testing)
 
-Hệ thống được thiết kế theo kiến trúc **3 tầng tách luồng bất đồng bộ (*Asynchronous Producer–Consumer Architecture*)**, trong đó cả ứng dụng **Desktop Kiosk** và **Web Dashboard Offline** đều dùng chung một nhân xử lý duy nhất (`AttendancePipelineEngine` và `AttendanceDatabase`).
+---
 
-### 1.1. Sơ đồ Kiến trúc Đa tầng & Luồng Dữ liệu
+## 1. System Architecture
+
+The system follows a **3-tier Asynchronous Producer–Consumer Architecture**. Both the **Desktop Kiosk** and the **Offline Web Portal** share the same unified vision core (`AttendancePipelineEngine` and `AttendanceDatabase`), while strictly isolating the **Live Attendance Camera Stream (`/video_feed`)** from the **5-Pose Enrollment Viewfinder Stream (`/enroll_feed`)**.
+
+### 1.1. Multi-Tier Architecture & Data Flow
 
 ```mermaid
 flowchart TD
-    subgraph IO["TẦNG 1: THU NHẬN & GIAO DIỆN TƯƠNG TÁC (100% OFFLINE)"]
-        CAM["ThreadedCamera (CAP_DSHOW / Video / Synthetic)<br/>Đệm khung hình mới nhất 0ms trễ + Đo Δt thực"]
+    subgraph TIER1["TIER 1: ACQUISITION & INTERACTIVE INTERFACES (100% OFFLINE)"]
+        CAM["ThreadedCamera (CAP_DSHOW / Video / Synthetic)<br/>Zero-latency latest-frame buffer + Real Δt measurement"]
         DESK["Desktop Kiosk HUD (attendance_app.py)<br/>OpenCV + Pillow Unicode 1280×720"]
-        ENR["Công cụ Thu thập 5 Hướng (enroll_app.py)<br/>Hướng dẫn mũi tên Trái / Phải / Ngửa / Cúi"]
-        WEB["Cổng Quản trị Web USTH ERP (web_app.py + web/)<br/>FastAPI + MJPEG Stream + Quản lý Hồ sơ & Báo cáo"]
+        ENR_CLI["Desktop 5-Pose Enrollment (enroll_app.py)<br/>Directional Arrow Guidance (Front / Left / Right / Up / Down)"]
+        WEB["USTH ERP Offline Web Portal (web_app.py + web/)<br/>Dedicated /video_feed (Attendance) & /enroll_feed (Enrollment)"]
     end
 
-    subgraph CV["TẦNG 2: LÕI THỊ GIÁC MÁY TÍNH THỜI GIAN THỰC (MAIN VISION THREAD)"]
-        MOG["1. Cổng Đánh thức Trừ nền (MOG2)<br/>Tự nghỉ < 3% CPU khi phòng trống"]
-        CLAHE["2. Chuẩn hóa Ánh sáng (YCbCr + CLAHE)<br/>Cân bằng tương phản cục bộ kênh sáng Y"]
-        DET["3. Phát hiện Mặt & 5 Điểm mốc<br/>YuNet Anchor-free CNN / Haar Cascade + NMS"]
-        SORT["4. Theo vết Đa đối tượng Thích ứng Δt<br/>Kalman Filter 7 chiều + Thuật toán Hungarian"]
-        PIN["5a. Cổng Khoảng cách 3D Pinhole<br/>Zc = (fx · W_real) / w_px ∈ [40, 145 cm]"]
-        LIVE["5b. Bắt Cử chỉ Vẫy tay & Chống Giả mạo<br/>YCbCr Skin Mask + Farnebäck Optical Flow"]
-        QUAL["6a. Chấm điểm Chất lượng & Bộ đệm Top-3<br/>Phương sai Laplacian + Góc mặt 5-Landmarks"]
+    subgraph TIER2["TIER 2: REAL-TIME COMPUTER VISION PIPELINE (MAIN VISION THREAD)"]
+        MOG["1. MOG2 Motion Wake-up Gate<br/>Idle sleep < 3% CPU when classroom is empty"]
+        CLAHE["2. Illumination Normalization (YCbCr + CLAHE)<br/>Local contrast equalization on luminance Y channel"]
+        DET["3. Face & 5-Landmark Detection<br/>YuNet Anchor-free CNN / Haar Cascade + NMS"]
+        SORT["4. Time-Adaptive Multi-Object Tracking (SORT)<br/>7-D Kalman Filter + Hungarian Assignment"]
+        PIN["5a. 3D Pinhole Distance Gate<br/>Zc = (fx · W_real) / w_px ∈ [40, 145 cm]"]
+        LIVE["5b. Hand-Wave Gesture & Anti-Spoofing<br/>YCbCr Skin Mask + Farnebäck Dense Optical Flow"]
+        QUAL["6a. Sharpness Scoring & Top-3 Frame Buffer<br/>Laplacian Variance + 5-Point Head Pose Score"]
     end
 
-    subgraph REC["TẦNG 3: NHẬN DIỆN BẤT ĐỒNG BỘ & LƯU TRỮ CỤC BỘ (WORKER & STORAGE)"]
-        ALIGN["6b. Căn chỉnh Hình học 5 Điểm mốc<br/>Similarity Affine Transform -> 112×112"]
-        SFACE["Trích xuất & Gộp Vector Đặc trưng<br/>SFace CNN 128-D (L2-Normalized Centroid)"]
-        MATCH["Đối sánh Danh tính & Khóa Cooldown<br/>Brute-Force (<200 mẫu) / FLANN KD-Tree (50.000+ mẫu)"]
+    subgraph TIER3["TIER 3: ASYNCHRONOUS RECOGNITION & LOCAL STORAGE"]
+        ALIGN["6b. 5-Point Geometric Face Alignment<br/>Similarity Affine Transform -> 112×112"]
+        SFACE["Feature Extraction & Multi-Frame Aggregation<br/>SFace 128-D CNN (L2-Normalized Centroid)"]
+        MATCH["Identity Matching & Cooldown Lock<br/>Brute-Force (<200 vecs) / FLANN KD-Tree (50,000+ vecs)"]
         DB[("SQLite3 (WAL Mode)<br/>students • face_embeddings • attendance_logs")]
-        FILES[("Lưu trữ Tệp Cục bộ<br/>enrolled_faces/ • snapshots/ • Excel .xlsx / .zip")]
+        FILES[("Local File Storage<br/>enrolled_faces/ • snapshots/ • Excel .xlsx / .zip")]
     end
 
     CAM --> MOG
-    MOG -- "Phòng trống" --> DESK
-    MOG -- "Có chuyển động" --> CLAHE --> DET --> SORT --> PIN
-    PIN -- "Ở xa > 145 cm" --> DESK
-    PIN -- "Trong vùng chào" --> LIVE --> QUAL
-    QUAL -- "Đạt cử chỉ chào + Top-3 frames" --> ALIGN --> SFACE --> MATCH
+    MOG -- "Empty scene" --> DESK
+    MOG -- "Motion detected" --> CLAHE --> DET --> SORT --> PIN
+    PIN -- "Far > 145 cm" --> DESK
+    PIN -- "In greeting zone" --> LIVE --> QUAL
+    QUAL -- "Greeting verified + Top-3 frames" --> ALIGN --> SFACE --> MATCH
     MATCH <--> DB
     MATCH --> FILES
-    ENR --> ALIGN
-    CV --> DESK
-    CV --> WEB
+    ENR_CLI --> ALIGN
+    TIER2 --> DESK
+    TIER2 --> WEB
     DB <--> WEB
 ```
 
-### 1.2. Máy Trạng thái Theo vết Đối tượng (`TrackPhase` State Machine)
+### 1.2. Per-Track Finite State Machine (`TrackPhase`)
 
-Mỗi khuôn mặt được bộ theo vết `SORT` gán một `track_id` cố định và đi qua máy trạng thái xác định trong [`src/state_machine.py`](src/state_machine.py):
+Every detected face is assigned a persistent `track_id` by the `Time-Adaptive SORT` tracker and transitions deterministically through the state machine implemented in [`src/state_machine.py`](src/state_machine.py):
 
 ```mermaid
 stateDiagram-v2
-    [*] --> FAR_IGNORED: Zc > 145 cm (Ngồi xa dưới lớp)
-    [*] --> TOO_CLOSE: Zc < 40 cm (Đứng quá sát)
-    FAR_IGNORED --> WAITING_GREETING: Bước vào vùng 40–145 cm
-    TOO_CLOSE --> WAITING_GREETING: Lùi về vùng 40–145 cm
-    [*] --> WAITING_GREETING: Xuất hiện trong vùng chuẩn
-    WAITING_GREETING --> SPOOF_REJECTED: Phát hiện chuyển động cứng toàn khối (Lắc ảnh ĐT)
-    SPOOF_REJECTED --> WAITING_GREETING: Hết thời gian cảnh báo (2.0s)
-    WAITING_GREETING --> VERIFYING: Xác nhận Vẫy tay / Nhìn thẳng + Có mẫu sắc nét
-    VERIFYING --> CONFIRMED: Cosine >= θ & Chưa trong Cooldown (Ghi SQLite + Snapshot)
-    VERIFYING --> ALREADY_CHECKED_IN: Cosine >= θ nhưng đang trong thời gian Cooldown
-    VERIFYING --> UNKNOWN_RETRY: Cosine < θ (Cho phép thử lại)
-    UNKNOWN_RETRY --> WAITING_GREETING: Thu thập lại khung hình mới
+    [*] --> FAR_IGNORED: Zc > 145 cm (Seated in background)
+    [*] --> TOO_CLOSE: Zc < 40 cm (Too close to lens)
+    FAR_IGNORED --> WAITING_GREETING: Steps into 40–145 cm zone
+    TOO_CLOSE --> WAITING_GREETING: Steps back into 40–145 cm zone
+    [*] --> WAITING_GREETING: Appears inside active zone
+    WAITING_GREETING --> SPOOF_REJECTED: Rigid planar motion detected (Shaking phone photo/video)
+    SPOOF_REJECTED --> WAITING_GREETING: Warning timeout (2.0s)
+    WAITING_GREETING --> VERIFYING: Hand-Wave / Direct Gaze verified + Sharp samples collected
+    VERIFYING --> CONFIRMED: Cosine >= θ & Outside Cooldown (Log SQLite + Save Snapshot)
+    VERIFYING --> ALREADY_CHECKED_IN: Cosine >= θ within Cooldown window
+    VERIFYING --> UNKNOWN_RETRY: Cosine < θ (Allow clean retry)
+    UNKNOWN_RETRY --> WAITING_GREETING: Re-collect sharper frames
 ```
 
 ---
 
-## 2. Chi tiết Pipeline Thị giác Máy tính 6 Tầng
+## 2. Six-Stage Computer Vision Pipeline
 
-1. **Đánh thức Thông minh bằng Trừ nền (`Background Subtraction - MOG2`):** Phân tích mặt nạ tiền cảnh trên khung hình thu nhỏ `160×90` (`< 0.2 ms`). Khi tỷ lệ chuyển động dưới ngưỡng `0.8%` liên tục `5 giây` và không có `track` hoạt động, hệ thống tạm ngưng mạng CNN để hạ tải CPU xuống `< 3%`, tự động thức dậy ngay ở frame đầu tiên có người bước tới.
-2. **Khử Ngược sáng Phòng học (`YCbCr + CLAHE`):** Tách riêng kênh độ sáng $Y$ khỏi hai kênh sắc độ $(C_b, C_r)$ và chỉ cân bằng tương phản cục bộ `CLAHE` trên kênh $Y$. Khuôn mặt đứng ngược ánh sáng cửa sổ hoặc đèn chiếu sáng rõ chi tiết mắt–mũi–miệng mà không làm biến dạng thông tin màu da.
-3. **Cổng Khoảng cách 3D Camera Lỗ kim (`Pinhole Camera Model`):** Ước lượng khoảng cách thực $Z_c = \frac{f_{\text{eff}} \cdot W_{\text{real}}}{w_{\text{px}}}$ (với bề rộng khuôn mặt trung bình $W_{\text{real}} = 15.0\text{ cm}$, hỗ trợ hiệu chuẩn nóng tiêu cự $f_x$ ở cự ly chuẩn `70 cm`). Tự động loại bỏ sinh viên ngồi phía xa ngoài phạm vi `40 – 145 cm`.
-4. **Theo vết Đa đối tượng Thích ứng $\Delta t$ (`Time-Adaptive SORT`):** Tự cài đặt bộ lọc **Kalman 7 biến trạng thái** $\mathbf{x} = [u, v, s, r, \dot{u}, \dot{v}, \dot{s}]^T$ cập nhật ma trận chuyển trạng thái $\mathbf{F}(\Delta t)$ theo thời gian thực giữa hai khung hình, ghép cặp tối ưu bằng **thuật toán Hungarian** trên ma trận chi phí $1 - \text{IoU}$ kèm cơ chế bù khoảng cách tâm khi webcam tụt FPS trong phòng thiếu sáng.
-5. **Nhận diện Cử chỉ "Vẫy tay Chào" & Chống Giả mạo Chủ động (`YCbCr Skin + Dense Optical Flow`):**
-   - Tách mặt nạ nhị phân vùng da bàn tay ở hai bên thái dương–vai (loại trừ hộp mặt–cổ ở giữa) và tính trường vector dòng quang học đặc **Farnebäck** $(u, v)$.
-   - Xác nhận cử chỉ khi vận tốc ngang trung bình vùng da tay $\bar{u}_{\text{hand}}(t)$ đổi chiều trái $\leftrightarrow$ phải tối thiểu `2 lần` trong cửa sổ trượt `1.35 giây`.
-   - **Chặn điểm danh hộ bằng điện thoại:** Đối chứng năng lượng dao động bàn tay $\text{RMS}(u_{\text{hand}})$ với dao động hộp mặt $\text{RMS}(u_{\text{face}})$. Nếu kẻ gian cầm điện thoại lắc ảnh/video trước camera, cả mặt và tay di chuyển cứng cùng một khối ($\text{RMS}(u_{\text{hand}}) < 2.2 \cdot \text{RMS}(u_{\text{face}})$) $\implies$ hệ thống khóa ngay và phát cảnh báo đỏ **`SPOOFING BLOCKED`**.
-6. **Lọc Khung hình Nét nhất (`Laplacian / Sobel`), Căn chỉnh `5-Point Affine` (`112×112`) & Đối sánh `SFace 128-D + FLANN KD-Tree`:**
-   - Tính phương sai toán tử Laplacian $\text{Var}(\nabla^2 I)$ trên vùng trung tâm mặt để loại bỏ ảnh nhòe chuyển động; giữ lại **Top-3 khung hình** có điểm chất lượng tổng hợp cao nhất cho mỗi `track_id`.
-   - Giải phép biến đổi **Similarity Affine 4 bậc tự do** (`cv2.estimateAffinePartial2D` với `LMEDS`) đưa 5 điểm mốc mắt–mũi–miệng về tọa độ chuẩn `112×112`.
-   - Trích xuất và chuẩn hóa L2 vector trung bình trên Top-3 frames từ mạng **SFace (`128-D`)**, tra cứu qua **Brute-Force** (lớp nhỏ `< 200` mẫu) hoặc tự động dựng cây chỉ mục **FLANN KD-Tree** (quy mô công nghiệp `50.000+` vector trong `~0.02 ms`), kết hợp khóa **Cooldown** chống ghi trùng.
+1. **Smart Motion Wake-up Gate (`MOG2 Background Subtraction`):** Evaluates foreground motion masks on downsampled `160×90` frames (`< 0.2 ms`). When foreground activity stays below `0.8%` for `5 seconds` with zero active tracks, heavy CNN inference pauses automatically (`< 3%` CPU usage) and wakes instantly on the very first frame a student approaches.
+2. **Classroom Backlight Compensation (`YCbCr + CLAHE`):** Decouples luminance $Y$ from chrominance $(C_b, C_r)$ and applies Contrast Limited Adaptive Histogram Equalization (`CLAHE`) exclusively on $Y$. Facial landmarks remain sharp against bright windows or projector glare without distorting skin color chromaticity.
+3. **3D Pinhole Camera Distance Gating (`Pinhole Model`):** Estimates metric depth $Z_c = \frac{f_{\text{eff}} \cdot W_{\text{real}}}{w_{\text{px}}}$ (using average bizygomatic face width $W_{\text{real}} = 15.0\text{ cm}$ and live one-click focal calibration $f_x$ at `70 cm`). Passively seated students beyond `145 cm` are ignored automatically.
+4. **Time-Adaptive Multi-Object Tracking (`Time-Adaptive SORT`):** Custom **7-state Kalman Filter** $\mathbf{x} = [u, v, s, r, \dot{u}, \dot{v}, \dot{s}]^T$ that dynamically updates its state-transition matrix $\mathbf{F}(\Delta t)$ using exact inter-frame timestamps, paired with **Hungarian optimal assignment** over $1 - \text{IoU}$ and center-distance fallback under low-light webcam FPS drops.
+5. **Active "Hand-Wave Greeting" & Rigid-Motion Anti-Spoofing (`YCbCr Skin + Farnebäck Optical Flow`):**
+   - Segments lateral hand-skin regions beside the head/shoulders (excluding the central face-neck column) and computes **Farnebäck Dense Optical Flow** $(u, v)$.
+   - Confirms an intentional greeting when mean horizontal hand velocity $\bar{u}_{\text{hand}}(t)$ alternates direction ($\text{Left} \leftrightarrow \text{Right}$) at least `2 times` within a `1.35 s` sliding window.
+   - **Mobile Replay Spoof Blocking:** Cross-checks hand oscillation energy $\text{RMS}(u_{\text{hand}})$ against face-box oscillation $\text{RMS}(u_{\text{face}})$. Shaking a phone photo or video produces rigid co-planar motion ($\text{RMS}(u_{\text{hand}}) < 2.2 \cdot \text{RMS}(u_{\text{face}})$) and triggers an immediate **`SPOOFING BLOCKED`** lock.
+6. **Sharpest-Frame Selection (`Laplacian Variance`), `5-Point Similarity Affine` Alignment (`112×112`), & `SFace 128-D + FLANN KD-Tree` Matching:**
+   - Rejects motion-blurred frames via Laplacian variance $\text{Var}(\nabla^2 I)$ on the central facial ROI and retains a **Top-3 quality buffer** per `track_id`.
+   - Solves a **4-DoF Similarity Affine Transform** (`cv2.estimateAffinePartial2D` with `LMEDS`) mapping the 5 facial landmarks onto canonical ArcFace/SFace `112×112` coordinates.
+   - Extracts and L2-normalizes the Top-3 centroid embedding via **SFace (`128-D`)**, matching via exact **Brute-Force** (`< 200` vectors) or **FLANN Randomized KD-Tree** (`50,000+` vectors in `~0.02 ms`), guarded by per-student **Cooldown** deduplication.
 
 ---
 
-## 3. Các Công nghệ, Mô hình AI, Thuật toán & Nguồn Trích dẫn
+## 3. Technologies, Pre-trained Models, Algorithms & Citations
 
-Toàn bộ mô hình học sâu, thuật toán thị giác máy tính và thư viện phần mềm sử dụng trong dự án đều có nguồn gốc rõ ràng và giấy phép mã nguồn mở minh bạch:
+Every pre-trained neural network, computer vision algorithm, and software library used in this repository has transparent provenance and open-source licensing.
 
-### 3.1. Trọng số Mô hình AI & Thị giác Máy tính (Pre-trained Models & Provenance)
+### 3.1. Pre-trained AI & Vision Models (Model Weights & Provenance)
 
-| Mô hình / Tệp trọng số | Công dụng trong Hệ thống | Nguồn Chính thức & Bài báo Khoa học Gốc | Giấy phép |
+| Model / Weight File | Purpose in System | Official Source & Original Paper | License |
 | :--- | :--- | :--- | :---: |
-| **YuNet Face Detector**<br>`models/face_detection_yunet.onnx`<br>*(~227 KB)* | Bộ phát hiện khuôn mặt CNN không neo (*Anchor-free*) chạy chính thời gian thực (~73 FPS trên CPU), xuất đồng thời khung bao khuôn mặt và tọa độ **5 điểm mốc** (*2 mắt, đỉnh mũi, 2 khóe miệng*). | • Nguồn trọng số: [OpenCV Zoo — `face_detection_yunet_2023mar.onnx`](https://github.com/opencv/opencv_zoo/tree/main/models/face_detection_yunet)<br>• Bài báo: W. Wu, H. Peng, S. Yu, *"YuNet: A Tiny Millisecond-level Face Detector"*, Machine Intelligence Research (MIR), vol. 20, pp. 656–665, 2023. | MIT |
-| **SFace Recognizer**<br>`models/face_recognition_sface.onnx`<br>*(~36.9 MB)* | Mạng CNN trích xuất vector đặc trưng khuôn mặt **128 chiều** chuẩn hóa L2 ($\|\mathbf{e}\|_2 = 1$) từ ảnh mặt đã căn chỉnh `112×112`, dùng để đăng ký hồ sơ Face ID và đối sánh danh tính bằng độ tương đồng Cosine. | • Nguồn trọng số: [OpenCV Zoo — `face_recognition_sface_2021dec.onnx`](https://github.com/opencv/opencv_zoo/tree/main/models/face_recognition_sface)<br>• Bài báo: Y. Zhong, W. Deng, J. Hu, D. Zhao, X. Li, D. Wen, *"SFace: Sigmoid-Constrained Hypersphere Loss for Robust Face Recognition"*, IEEE Transactions on Image Processing (TIP), vol. 30, pp. 2587–2598, 2021. | Apache-2.0 |
-| **Viola-Jones Haar Cascade**<br>`models/haarcascade_frontalface_default.xml`<br>*(~941 KB)* | Bộ phát hiện khuôn mặt kinh điển dựa trên đặc trưng Haar-like, Ảnh tích phân (*Integral Image*) và chuỗi tầng phân loại *AdaBoost*; tích hợp để chuyển đổi nóng so sánh trực tiếp (`Phím H`) và làm baseline trong Thực nghiệm 1. | • Nguồn trọng số: [OpenCV Official Repository — `haarcascades`](https://github.com/opencv/opencv/tree/4.x/data/haarcascades)<br>• Bài báo: P. Viola, M. Jones, *"Rapid Object Detection using a Boosted Cascade of Simple Features"*, IEEE CVPR, vol. 1, pp. I-511–I-518, 2001. | Apache-2.0 |
+| **YuNet Face Detector**<br>`models/face_detection_yunet.onnx`<br>*(~227 KB)* | Primary real-time anchor-free CNN face detector (~73 FPS on laptop CPU), outputting face bounding boxes and **5 facial landmarks** (*left/right eyes, nose tip, left/right mouth corners*). | • Weights: [OpenCV Zoo — `face_detection_yunet_2023mar.onnx`](https://github.com/opencv/opencv_zoo/tree/main/models/face_detection_yunet)<br>• Paper: W. Wu, H. Peng, S. Yu, *"YuNet: A Tiny Millisecond-level Face Detector"*, Machine Intelligence Research (MIR), vol. 20, pp. 656–665, 2023. | MIT |
+| **SFace Recognizer**<br>`models/face_recognition_sface.onnx`<br>*(~36.9 MB)* | Deep CNN extracting L2-normalized **128-D facial embeddings** ($\|\mathbf{e}\|_2 = 1$) from aligned `112×112` crops for multi-angle enrollment and Cosine Similarity verification. | • Weights: [OpenCV Zoo — `face_recognition_sface_2021dec.onnx`](https://github.com/opencv/opencv_zoo/tree/main/models/face_recognition_sface)<br>• Paper: Y. Zhong, W. Deng, J. Hu, D. Zhao, X. Li, D. Wen, *"SFace: Sigmoid-Constrained Hypersphere Loss for Robust Face Recognition"*, IEEE Trans. Image Processing (TIP), vol. 30, pp. 2587–2598, 2021. | Apache-2.0 |
+| **Viola-Jones Haar Cascade**<br>`models/haarcascade_frontalface_default.xml`<br>*(~941 KB)* | Classical face detector using Haar-like features, Integral Images, and AdaBoost cascades; included for live hot-swap A/B comparison (`Key H`) and Experiment 1 benchmarking. | • Weights: [OpenCV Official Repository — `haarcascades`](https://github.com/opencv/opencv/tree/4.x/data/haarcascades)<br>• Paper: P. Viola, M. Jones, *"Rapid Object Detection using a Boosted Cascade of Simple Features"*, IEEE CVPR, vol. 1, pp. I-511–I-518, 2001. | Apache-2.0 |
 
 ---
 
-### 3.2. Các Thuật toán Thị giác Máy tính Cốt lõi Tự Cài đặt (Core CV Algorithms & Academic Citations)
+### 3.2. Core Computer Vision Algorithms & Academic Citations
 
-| Thuật toán / Kỹ thuật | Tệp Cài đặt | Công dụng Cụ thể trong Hệ thống | Tài liệu / Công trình Tham khảo Gốc |
+| Algorithm / Technique | Implementation File | Exact Purpose in System | Primary Academic Reference |
 | :--- | :--- | :--- | :--- |
-| **Trừ nền Hỗn hợp Gauss Thích ứng (`MOG2`)** | [`src/preprocessing.py`](src/preprocessing.py) | Phát hiện chuyển động tiền cảnh ở độ phân giải thấp để tự động đưa Kiosk vào chế độ ngủ tiết kiệm điện khi phòng học trống và đánh thức tức thì khi có người bước vào. | Z. Zivkovic, *"Improved Adaptive Gaussian Mixture Model for Background Subtraction"*, IEEE ICPR, vol. 2, pp. 28–31, 2004. |
-| **Không gian màu `YCbCr` & Cân bằng Tương phản Cục bộ `CLAHE`** | [`src/preprocessing.py`](src/preprocessing.py) | 1) Cân bằng sáng cục bộ có giới hạn độ khuếch đại nhiễu trên kênh $Y$ để xử lý ngược sáng phòng học.<br>2) Phân vùng màu da bàn tay trong miền sắc độ $(C_b, C_r)$ bất biến theo cường độ sáng. | • K. Zuiderveld, *"Contrast Limited Adaptive Histogram Equalization"*, Graphics Gems IV, Academic Press, pp. 474–485, 1994.<br>• D. Chai, K. N. Ngan, *"Face Segmentation Using Skin-Color Map in Videophone Applications"*, IEEE TCSVT, 1999. |
-| **Mô hình Camera Lỗ kim (`Pinhole Model`) & Ước lượng Tư thế Đầu 3D** | [`src/geometry_3d.py`](src/geometry_3d.py)<br>[`enroll_app.py`](enroll_app.py) | 1) Đo khoảng cách thực $Z_c$ (cm) từ bề rộng pixel khuôn mặt để lọc vùng điểm danh `40–145 cm`.<br>2) Tính độ bất đối xứng ngang (*Yaw*), tỉ lệ chiếu dọc (*Pitch*) và góc nghiêng (*Roll*) từ 5 điểm mốc để dẫn hướng mũi tên thu thập 5 góc mặt (*Thẳng, Trái, Phải, Ngửa lên, Cúi xuống*). | R. Hartley, A. Zisserman, *"Multiple View Geometry in Computer Vision"*, 2nd ed., Cambridge University Press, 2004 (Chapter 6: Camera Models). |
-| **Căn chỉnh Khuôn mặt 5 Điểm mốc (`5-Point Similarity Affine Alignment`)** | [`src/geometry_3d.py`](src/geometry_3d.py) | Khử hoàn toàn độ nghiêng đầu và co giãn tỷ lệ khuôn mặt về khung chuẩn `112×112` khớp với không gian huấn luyện của họ mô hình ArcFace / SFace (giúp tăng độ chính xác nhận diện khi nghiêng đầu từ `34.3%` lên `74.3%+`). | J. Deng, J. Guo, N. Xue, S. Zafeiriou, *"ArcFace: Additive Angular Margin Loss for Deep Face Recognition"*, IEEE/CVF CVPR, pp. 4690–4699, 2019. |
-| **Theo vết Đa đối tượng Thích ứng Thời gian (`Time-Adaptive SORT`: Kalman + Hungarian)** | [`src/tracker.py`](src/tracker.py) | Dự đoán vị trí hộp mặt bằng bộ lọc Kalman 7 chiều theo $\Delta t$ thực tế và liên kết dữ liệu tối ưu bằng thuật toán Hungarian; duy trì ổn định `track_id` để gom mẫu đa khung hình và không phải chạy lại CNN trên từng frame. | • A. Bewley, Z. Ge, L. Ott, F. Ramos, B. Upcroft, *"Simple Online and Realtime Tracking"*, IEEE ICIP, pp. 3464–3468, 2016.<br>• R. E. Kalman, *"A New Approach to Linear Filtering and Prediction Problems"*, ASME J. Basic Eng., 1960.<br>• H. W. Kuhn, *"The Hungarian Method for the Assignment Problem"*, Naval Research Logistics Quarterly, 1955. |
-| **Dòng Quang học Đặc (`Farnebäck Dense Optical Flow`) & Chống Giả mạo Khối cứng** | [`src/greeting_liveness.py`](src/greeting_liveness.py) | Ước lượng trường chuyển động 2 chiều $(u, v)$ qua khai triển đa thức bậc hai giữa 2 frame liên tiếp để nhận diện bàn tay vẫy chào và phát hiện hành vi lắc ảnh/điện thoại giả mạo có vận tốc mặt đồng pha với tay. | G. Farnebäck, *"Two-Frame Motion Estimation Based on Polynomial Expansion"*, Scandinavian Conference on Image Analysis (SCIA), LNCS vol. 2749, pp. 363–370, 2003. |
-| **Chấm điểm Độ sắc nét Đạo hàm (`Laplacian / Sobel`) & Gộp Vector `Top-K`** | [`src/quality.py`](src/quality.py)<br>[`src/recognizer.py`](src/recognizer.py) | Đo độ biến thiên tần số cao ở vùng trung tâm mặt để loại bỏ ảnh nhòe chuyển động (*Motion Blur*), chọn 3 frame sắc nét & chính diện nhất của mỗi người rồi lấy trung bình chuẩn hóa L2 vector đặc trưng. | J. L. Pech-Pacheco, G. Cristóbal, J. Chamorro-Martínez, J. Fernández-Valdivia, *"Diatom Autofocusing in Brightfield Microscopy: A Comparative Study"*, IEEE ICPR, vol. 3, pp. 314–317, 2000. |
-| **Tìm kiếm Láng giềng Gần nhất Xấp xỉ (`FLANN KD-Tree`)** | [`src/recognizer.py`](src/recognizer.py) | Tổ chức không gian vector 128 chiều bằng rừng cây phân hoạch `KD-Tree` ngẫu nhiên, dựa trên quan hệ tương đương $\|\mathbf{a}-\mathbf{b}\|_2^2 = 2 - 2\cos(\mathbf{a},\mathbf{b})$ với vector đơn vị để tra cứu hàng chục nghìn nhân sự dưới `0.03 ms`. | M. Muja, D. G. Lowe, *"Fast Approximate Nearest Neighbors with Automatic Algorithm Configuration"*, VISAPP, pp. 331–340, 2009. |
-| **Đặc trưng Hướng Đạo hàm (`HOG - Histogram of Oriented Gradients`)** | [`src/hog_features.py`](src/hog_features.py) | Tự cài đặt bộ mô tả đặc trưng thủ công `1.764 chiều` (lưới Cell `8×8`, `9 bins` không dấu $[0^\circ, 180^\circ)$, chuẩn hóa khối `2×2` L2-Hys) làm baseline đối chiếu với mạng học sâu SFace trên đường cong ROC & Precision–Recall. | N. Dalal, B. Triggs, *"Histograms of Oriented Gradients for Human Detection"*, IEEE CVPR, vol. 1, pp. 886–893, 2005. |
-| **Phương pháp Đánh giá Thực nghiệm & Nghiên cứu Cắt giảm (`Ablation Study`)** | [`benchmarks/run_all_benchmarks.py`](benchmarks/run_all_benchmarks.py) | Đo lường định lượng qua *Hit Rate (Recall)*, *False Alarm Rate (FPR)*, *Precision–Recall*, *F1-Score*, *Balanced Error Rate (BER)*, *ROC-AUC* và bảng *Ablation Study* bóc tách đóng góp của từng khối kỹ thuật. | Khung bài giảng học phần *Computer Vision* & phương pháp đánh giá thực nghiệm *TableSegNet* — TS. Nguyễn Đức Dũng (Viện Công nghệ Thông tin - VAST / USTH). |
+| **Adaptive Gaussian Mixture Background Subtraction (`MOG2`)** | [`src/preprocessing.py`](src/preprocessing.py) | Low-resolution foreground motion gating to put the Kiosk into `< 3%` CPU power-saving sleep when the room is empty and wake instantaneously upon entry. | Z. Zivkovic, *"Improved Adaptive Gaussian Mixture Model for Background Subtraction"*, IEEE ICPR, vol. 2, pp. 28–31, 2004. |
+| **`YCbCr` Color Space & `CLAHE` Local Contrast Equalization** | [`src/preprocessing.py`](src/preprocessing.py) | 1) Noise-limited local contrast enhancement on luminance $Y$ for backlit classrooms.<br>2) Illumination-invariant hand skin segmentation in $(C_b, C_r)$ chrominance space. | • K. Zuiderveld, *"Contrast Limited Adaptive Histogram Equalization"*, Graphics Gems IV, Academic Press, pp. 474–485, 1994.<br>• D. Chai, K. N. Ngan, *"Face Segmentation Using Skin-Color Map in Videophone Applications"*, IEEE TCSVT, 1999. |
+| **Pinhole Camera Geometry & 3D Head Pose Estimation** | [`src/geometry_3d.py`](src/geometry_3d.py)<br>[`enroll_app.py`](enroll_app.py) | 1) Metric depth estimation $Z_c$ (cm) from pixel face width to enforce the `40–145 cm` check-in zone.<br>2) 5-landmark *Yaw*, *Pitch*, and *Roll* estimation driving the arrow-guided 5-pose enrollment (*Front, Left, Right, Up, Down*). | R. Hartley, A. Zisserman, *"Multiple View Geometry in Computer Vision"*, 2nd ed., Cambridge University Press, 2004 (Chapter 6: Camera Models). |
+| **5-Point Similarity Affine Face Alignment** | [`src/geometry_3d.py`](src/geometry_3d.py) | Eliminates in-plane head tilt and normalizes scale onto canonical `112×112` coordinates matching ArcFace/SFace training geometry (boosting tilted-head accuracy from `34.3%` to `74.3%+`). | J. Deng, J. Guo, N. Xue, S. Zafeiriou, *"ArcFace: Additive Angular Margin Loss for Deep Face Recognition"*, IEEE/CVF CVPR, pp. 4690–4699, 2019. |
+| **Time-Adaptive `SORT` (`7-D Kalman Filter` + `Hungarian Method`)** | [`src/tracker.py`](src/tracker.py) | Predicts face bounding-box kinematics across variable $\Delta t$ intervals and performs optimal bipartite association to maintain stable `track_id`s across frames without re-running recognition every frame. | • A. Bewley et al., *"Simple Online and Realtime Tracking"*, IEEE ICIP, pp. 3464–3468, 2016.<br>• R. E. Kalman, *"A New Approach to Linear Filtering and Prediction Problems"*, ASME J. Basic Eng., 1960.<br>• H. W. Kuhn, *"The Hungarian Method for the Assignment Problem"*, Naval Res. Logist. Quart., 1955. |
+| **Farnebäck Dense Optical Flow & Rigid-Motion Anti-Spoofing** | [`src/greeting_liveness.py`](src/greeting_liveness.py) | Computes 2-D polynomial-expansion motion fields $(u, v)$ between consecutive frames to recognize hand-wave oscillations while blocking planar phone/photo spoofing attacks. | G. Farnebäck, *"Two-Frame Motion Estimation Based on Polynomial Expansion"*, SCIA, LNCS vol. 2749, pp. 363–370, 2003. |
+| **Derivative Sharpness (`Laplacian / Sobel`) & `Top-K` Centroid Fusion** | [`src/quality.py`](src/quality.py)<br>[`src/recognizer.py`](src/recognizer.py) | Quantifies high-frequency edge energy in the central face region to discard motion-blurred frames and fuse the Top-3 sharpest frames into a single L2-normalized centroid embedding. | J. L. Pech-Pacheco et al., *"Diatom Autofocusing in Brightfield Microscopy: A Comparative Study"*, IEEE ICPR, vol. 3, pp. 314–317, 2000. |
+| **Fast Library for Approximate Nearest Neighbors (`FLANN KD-Tree`)** | [`src/recognizer.py`](src/recognizer.py) | Indexes unit-norm `128-D` embeddings via randomized KD-Trees exploiting $\|\mathbf{a}-\mathbf{b}\|_2^2 = 2 - 2\cos(\mathbf{a},\mathbf{b})$ for sub-`0.03 ms` lookup at `50,000+` gallery scale. | M. Muja, D. G. Lowe, *"Fast Approximate Nearest Neighbors with Automatic Algorithm Configuration"*, VISAPP, pp. 331–340, 2009. |
+| **Histogram of Oriented Gradients (`HOG`)** | [`src/hog_features.py`](src/hog_features.py) | From-scratch `1,764-D` hand-crafted descriptor (`8×8` cells, `9` unsigned orientation bins $[0^\circ, 180^\circ)$, `2×2` L2-Hys block normalization) serving as a classical baseline against SFace on ROC & PR curves. | N. Dalal, B. Triggs, *"Histograms of Oriented Gradients for Human Detection"*, IEEE CVPR, vol. 1, pp. 886–893, 2005. |
+| **Quantitative Evaluation & Ablation Study Methodology** | [`benchmarks/run_all_benchmarks.py`](benchmarks/run_all_benchmarks.py) | Evaluates *Hit Rate (Recall)*, *False Alarm Rate (FPR)*, *Precision–Recall*, *F1-Score*, *Balanced Error Rate (BER)*, *ROC-AUC*, and component-wise *Ablation Studies*. | *Computer Vision* Course Framework & *TableSegNet* Experimental Evaluation Methodology — Dr. Nguyen Duc Dung (IOIT - VAST / USTH). |
 
 ---
 
-### 3.3. Ngăn xếp Phần mềm & Thư viện Phụ trợ (Software Stack & Libraries)
+### 3.3. Software Stack & Supporting Libraries
 
-| Công nghệ / Thư viện | Phiên bản | Công dụng trong Hệ thống | Nguồn Chính thức & Giấy phép |
+| Technology / Library | Version | Purpose in System | Official Source & License |
 | :--- | :---: | :--- | :--- |
-| **Python** | `3.10 – 3.15+` | Ngôn ngữ phát triển toàn bộ pipeline xử lý ảnh, máy trạng thái đa luồng, REST API và bộ công cụ thực nghiệm. | [python.org](https://www.python.org/) — PSF License |
-| **OpenCV Contrib (`opencv-contrib-python`)** | `>= 4.9.0` | Thư viện lõi thực thi inference ONNX (`FaceDetectorYN`, `FaceRecognizerSF`), `CascadeClassifier`, `CLAHE`, `MOG2`, `KalmanFilter`, `calcOpticalFlowFarneback`, biến đổi Affine, `flann_Index` và thu phát luồng camera/video. | [opencv.org](https://opencv.org/) / [GitHub](https://github.com/opencv/opencv) — Apache-2.0 |
-| **NumPy** | `>= 1.26.0` | Tính toán đại số tuyến tính vector hóa tốc độ cao: ma trận IoU, tích vô hướng Cosine Similarity hàng loạt, chuẩn hóa L2, lượng tử hóa bin HOG và đọc/ghi tệp ảnh đường dẫn Unicode trên Windows. | [numpy.org](https://numpy.org/) — BSD-3-Clause |
-| **SciPy** | `>= 1.11.0` | Giải bài toán phân công tối ưu Hungarian (`scipy.optimize.linear_sum_assignment`) trong thuật toán theo vết đa đối tượng `SORT`. | [scipy.org](https://scipy.org/) — BSD-3-Clause |
-| **Scikit-learn** | `>= 1.4.0` | Tính đường cong `roc_curve`, `precision_recall_curve`, diện tích `auc` và cung cấp tập dữ liệu khuôn mặt người thật `Olivetti Faces` (*AT&T Laboratories Cambridge*) khi chạy benchmark độc lập. | [scikit-learn.org](https://scikit-learn.org/) — BSD-3-Clause |
-| **Pillow (`PIL`)** | `>= 10.2.0` | Kết xuất phông chữ Tiếng Việt Unicode sắc nét (`Segoe UI` / `Arial` / `DejaVuSans`) lên giao diện Kiosk HUD `1280×720` và màn hình thu thập dữ liệu. | [python-pillow.org](https://python-pillow.org/) — MIT-CMU |
-| **FastAPI + Uvicorn + Python-Multipart** | `>= 0.110` / `>= 0.29` | Máy chủ Web ASGI cục bộ hiệu năng cao phục vụ giao diện quản trị Offline, truyền phát luồng hình ảnh thời gian thực `MJPEG` (`/video_feed`) và xử lý tải lên hàng loạt biểu mẫu Excel/Ảnh/ZIP. | [fastapi.tiangolo.com](https://fastapi.tiangolo.com/) & [uvicorn.org](https://www.uvicorn.org/) — MIT / BSD-3-Clause |
-| **Vanilla HTML5 / CSS3 / JS (USTH ERP UI)** | Chuẩn ES6+ | Giao diện Web lấy cảm hứng từ hệ thống **Cổng Học vụ ERP USTH** (`web/index.html`, `web/styles.css`, `web/app.js`), viết tự chủ **100% không dùng CDN ngoài** để hoạt động mượt ngay cả khi ngắt mạng hoàn toàn. | Thiết kế nội bộ dựa trên nhận diện thương hiệu USTH & repo [`SmartClass_FaceAttendance`](https://github.com/lebatiep/SmartClass_FaceAttendance) |
-| **SQLite3 (`WAL Mode`)** | Tích hợp Python | Cơ sở dữ liệu quan hệ nhúng đa luồng (`Write-Ahead Logging`) lưu trữ danh sách sinh viên, các blob vector đặc trưng `float32` 128 chiều theo từng góc mặt và lịch sử điểm danh theo ngày. | [sqlite.org](https://www.sqlite.org/) — Public Domain |
-| **OpenPyXL** | `>= 3.1.2` | Tự động dò tiêu đề đọc danh sách lớp từ file Excel nhà trường (`.xlsx`) và xuất bảng báo cáo điểm danh định dạng chuyên nghiệp có tô màu **CÓ MẶT / VẮNG MẶT**. | [openpyxl.readthedocs.io](https://openpyxl.readthedocs.io/) — MIT |
-| **Matplotlib** | `>= 3.8.0` | Tự động vẽ và xuất 4 bộ đồ thị thực nghiệm chuẩn bài báo khoa học ở độ phân giải in ấn `300 DPI`. | [matplotlib.org](https://matplotlib.org/) — PSF / BSD-compatible |
-| **PyYAML** | `>= 6.0.1` | Quản lý tập trung toàn bộ siêu tham số hệ thống qua tệp [`config.yaml`](config.yaml). | [pyyaml.org](https://pyyaml.org/) — MIT |
-| **Pytest + Requests** | `>= 8.0.0` | Bộ kiểm thử tự động đơn vị và tích hợp (*10 kịch bản End-to-End*) kiểm chứng toàn bộ công thức hình học, chống giả mạo, CSDL, xuất báo cáo và Web module. | [pytest.org](https://docs.pytest.org/) — MIT |
+| **Python** | `3.10 – 3.15+` | Core language powering the multi-threaded CV pipeline, state machine, FastAPI server, and benchmark suite. | [python.org](https://www.python.org/) — PSF License |
+| **OpenCV Contrib (`opencv-contrib-python`)** | `>= 4.9.0` | ONNX DNN inference (`FaceDetectorYN`, `FaceRecognizerSF`), `CascadeClassifier`, `CLAHE`, `MOG2`, `KalmanFilter`, `calcOpticalFlowFarneback`, Affine warping, `flann_Index`, and DirectShow camera I/O. | [opencv.org](https://opencv.org/) / [GitHub](https://github.com/opencv/opencv) — Apache-2.0 |
+| **NumPy** | `>= 1.26.0` | Vectorized linear algebra: batch IoU matrices, Cosine Similarity dot products, L2 normalization, HOG bin quantization, and Unicode-safe image I/O on Windows. | [numpy.org](https://numpy.org/) — BSD-3-Clause |
+| **SciPy** | `>= 1.11.0` | Exact Hungarian linear sum assignment (`scipy.optimize.linear_sum_assignment`) in `Time-Adaptive SORT`. | [scipy.org](https://scipy.org/) — BSD-3-Clause |
+| **Scikit-learn** | `>= 1.4.0` | Computes `roc_curve`, `precision_recall_curve`, `auc`, and supplies the real-human *AT&T Olivetti Faces* dataset for standalone reproducibility benchmarks. | [scikit-learn.org](https://scikit-learn.org/) — BSD-3-Clause |
+| **Pillow (`PIL`)** | `>= 10.2.0` | High-DPI Vietnamese Unicode typography rendering (`Segoe UI` / `Arial` / `DejaVuSans`) on `1280×720` OpenCV HUD canvases. | [python-pillow.org](https://python-pillow.org/) — MIT-CMU |
+| **FastAPI + Uvicorn + Python-Multipart** | `>= 0.110` / `>= 0.29` | Local ASGI web server hosting the offline management portal, dual MJPEG streams (`/video_feed` & `/enroll_feed`), and bulk Excel/Image/ZIP multipart uploads. | [fastapi.tiangolo.com](https://fastapi.tiangolo.com/) & [uvicorn.org](https://www.uvicorn.org/) — MIT / BSD-3-Clause |
+| **Vanilla HTML5 / CSS3 / ES6+ (USTH ERP UI)** | Standard ES6+ | Zero-CDN offline web frontend (`web/index.html`, `web/styles.css`, `web/app.js`) styled after the USTH Academic ERP Portal. | Custom in-house design inspired by USTH branding & [`SmartClass_FaceAttendance`](https://github.com/lebatiep/SmartClass_FaceAttendance) |
+| **SQLite3 (`WAL Mode`)** | Python Built-in | Thread-safe embedded relational database (`Write-Ahead Logging`) storing student profiles, `128-D` `float32` pose embeddings, and daily attendance logs. | [sqlite.org](https://www.sqlite.org/) — Public Domain |
+| **OpenPyXL** | `>= 3.1.2` | Automatic header-detecting `.xlsx` roster importer and formatted Excel attendance report generator (**PRESENT / ABSENT** color-coded sheets). | [openpyxl.readthedocs.io](https://openpyxl.readthedocs.io/) — MIT |
+| **Matplotlib** | `>= 3.8.0` | Publication-grade `300 DPI` scientific plot generation across 4 automated experiments. | [matplotlib.org](https://matplotlib.org/) — PSF / BSD-compatible |
+| **PyYAML** | `>= 6.0.1` | Centralized hyperparameter configuration via [`config.yaml`](config.yaml). | [pyyaml.org](https://pyyaml.org/) — MIT |
+| **Pytest + Requests** | `>= 8.0.0` | Automated unit & end-to-end integration test suite (10 scenarios covering geometry, anti-spoofing, tracking, SQLite/Excel, and Web APIs). | [pytest.org](https://docs.pytest.org/) — MIT |
 
 ---
 
-## 4. Cấu trúc Thư mục Dự án
+## 4. Project Structure
 
 ```text
 Attendance/
-├── config.yaml                       # Cấu hình tập trung (Camera, CLAHE, YuNet, Pinhole, Optical Flow, SFace, FLANN)
-├── requirements.txt                  # Danh sách thư viện Python
-├── attendance_app.py                 # Ứng dụng Kiosk Điểm danh Desktop (1280×720 HUD chuẩn máy chiếu)
-├── enroll_app.py                     # Công cụ Thu thập Khuôn mặt 5 hướng có mũi tên & Nhập Excel/Thư mục CLI
-├── web_app.py                        # Máy chủ FastAPI Cổng Quản trị & Kiosk Web Offline (tự động mở cổng 8080)
-├── 1_Cai_Dat_Moi_Truong.bat          # Script 1 chạm khởi tạo .venv, cài thư viện & kiểm định mô hình ONNX
-├── 2_Thu_Thap_Du_Lieu_Lop.bat        # Script mở nhanh công cụ thu thập khuôn mặt qua Webcam
-├── 3_Chay_Kiosk_Diem_Danh.bat        # Script mở nhanh màn hình Kiosk điểm danh Desktop
-├── 4_Chay_Web_Dashboard.bat          # Script mở nhanh Cổng Quản trị Web USTH ERP Offline
-├── 5_Chay_Thuc_Nghiem_Bao_Cao.bat    # Script chạy 4 thực nghiệm khoa học & sinh biểu đồ 300 DPI
+├── config.yaml                       # Centralized hyperparameters (Camera, CLAHE, YuNet, Pinhole, Optical Flow, SFace, FLANN)
+├── requirements.txt                  # Python package dependencies
+├── attendance_app.py                 # Desktop Attendance Kiosk (1280×720 HDMI projector HUD)
+├── enroll_app.py                     # 5-pose arrow-guided CLI/Desktop Face Enrollment & Batch Importer
+├── web_app.py                        # Offline FastAPI USTH ERP Web Portal (auto-selects free local port 8080)
+├── 1_Cai_Dat_Moi_Truong.bat          # One-click Windows setup (.venv + dependencies + ONNX model verification)
+├── 2_Thu_Thap_Du_Lieu_Lop.bat        # Quick-launch Desktop 5-pose enrollment tool
+├── 3_Chay_Kiosk_Diem_Danh.bat        # Quick-launch Desktop 1280×720 Attendance Kiosk
+├── 4_Chay_Web_Dashboard.bat          # Quick-launch Offline USTH ERP Web Portal
+├── 5_Chay_Thuc_Nghiem_Bao_Cao.bat    # Quick-launch 4 quantitative benchmarks & 300-DPI plot generator
 │
-├── web/                              # Giao diện Web chuẩn USTH ERP chạy hoàn toàn Offline (Zero-CDN)
-│   ├── index.html                    # Bố cục 4 phân khu: Điểm danh, Thu thập 5 hướng, Danh sách SV, Lịch sử & Cấu hình
-│   ├── styles.css                    # Hệ thống thiết kế USTH ERP tự chủ hoàn toàn
-│   └── app.js                        # Điều khiển luồng MJPEG, đối chiếu ảnh, nhập/xuất hàng loạt & lọc tìm kiếm
+├── web/                              # 100% Offline USTH ERP Frontend (Zero external CDNs)
+│   ├── index.html                    # 4-tab layout: Today's Attendance, 5-Pose Enrollment, Student Roster, History & Config
+│   ├── styles.css                    # Self-contained USTH Navy/Red ERP stylesheet
+│   └── app.js                        # Isolated /video_feed & /enroll_feed controller, photo comparison, bulk import/export
 │
-├── src/                              # Thư viện lõi Thị giác Máy tính & Cơ sở dữ liệu
-│   ├── camera.py                     # Đọc Camera bất đồng bộ (ThreadedCamera) & Luồng giả lập (SyntheticGreetingStream)
-│   ├── config_loader.py              # Đọc/hợp nhất cấu hình config.yaml & quản lý đường dẫn
-│   ├── preprocessing.py              # Cân bằng sáng YCbCr-CLAHE, lọc mặt nạ da YCbCr & Cổng trừ nền MOG2
-│   ├── detector.py                   # Wrapper thống nhất YuNet ONNX & Haar Cascade (an toàn đa luồng + NMS)
-│   ├── geometry_3d.py                # Khoảng cách Pinhole 3D, tư thế đầu 5-Landmarks (Yaw/Pitch/Roll) & Affine 112×112
-│   ├── quality.py                    # Đo độ nét Laplacian/Sobel & Bộ đệm chọn Top-K frame tốt nhất
-│   ├── tracker.py                    # Tự cài đặt Time-Adaptive SORT (7D Kalman Filter + Hungarian Assignment)
-│   ├── greeting_liveness.py          # Bắt cử chỉ Vẫy tay chào & Chống giả mạo Optical Flow / Nhìn thẳng nhanh
-│   ├── hog_features.py               # Tự cài đặt bộ trích xuất đặc trưng HOG 1.764 chiều (L2-Hys)
-│   ├── recognizer.py                 # Trích xuất SFace 128-D, gộp L2-Centroid & tra cứu Brute-Force / FLANN KD-Tree
-│   ├── state_machine.py              # Bộ điều phối Pipeline bất đồng bộ, quản lý phiên Track & Cooldown
-│   ├── database.py                   # Quản trị SQLite3 (WAL Mode) & Xuất báo cáo Excel (.xlsx) / CSV UTF-8-SIG
-│   ├── roster.py                     # Tự động nhận diện tiêu đề & nạp danh sách lớp từ file Excel (.xlsx)
-│   └── ui_renderer.py                # Kết xuất giao diện tối giản cho cả Desktop Kiosk (1280×720) & Web Viewport (16:9)
+├── src/                              # Core Computer Vision & Database Engine
+│   ├── camera.py                     # Asynchronous ThreadedCamera & deterministic SyntheticGreetingStream
+│   ├── config_loader.py              # YAML configuration loader & path resolution
+│   ├── preprocessing.py              # YCbCr-CLAHE normalizer, YCbCr skin segmentation & MOG2 motion gate
+│   ├── detector.py                   # Thread-safe unified YuNet ONNX & Haar Cascade detector (+ NMS)
+│   ├── geometry_3d.py                # 3D Pinhole depth, 5-point Yaw/Pitch/Roll pose & 112×112 Similarity Affine alignment
+│   ├── quality.py                    # Laplacian/Sobel sharpness metrics & Top-K best-frame buffer
+│   ├── tracker.py                    # Custom Time-Adaptive SORT (7-D Kalman Filter + Hungarian Assignment)
+│   ├── greeting_liveness.py          # Hand-Wave Optical Flow Liveness & Rigid-Motion Anti-Spoofing analyzer
+│   ├── hog_features.py               # Custom 1,764-D HOG feature descriptor (L2-Hys)
+│   ├── recognizer.py                 # SFace 128-D extractor, L2-Centroid fusion & Brute-Force / FLANN KD-Tree matcher
+│   ├── state_machine.py              # Asynchronous pipeline orchestrator, TrackPhase lifecycle & Cooldown manager
+│   ├── database.py                   # SQLite3 (WAL Mode) persistence & formatted Excel (.xlsx) / UTF-8-SIG CSV exporter
+│   ├── roster.py                     # Smart header-detecting Excel (.xlsx) student roster importer
+│   └── ui_renderer.py                # Minimalist 4-corner HUD renderer for Desktop (1280×720) & Web Attendance Viewport
 │
-├── models/                           # Trọng số mô hình đi kèm sẵn cho môi trường Offline
-│   ├── download_models.py            # Công cụ tải dự phòng & kiểm định nạp OpenCV DNN
+├── models/                           # Bundled offline model weights
+│   ├── download_models.py            # Fallback downloader & OpenCV DNN integrity verifier
 │   ├── face_detection_yunet.onnx
 │   ├── face_recognition_sface.onnx
 │   └── haarcascade_frontalface_default.xml
 │
-├── data/                             # Dữ liệu vận hành cục bộ (được bảo vệ qua .gitignore)
-│   ├── attendance.db                 # Cơ sở dữ liệu SQLite
-│   ├── enrolled_faces/               # Ảnh gốc, ảnh căn chỉnh 112×112 & meta.json theo từng MSV
-│   ├── snapshots/                    # Ảnh chụp bằng chứng khoảnh khắc điểm danh thành công
-│   └── exports/                      # Bảng báo cáo điểm danh Excel (.xlsx) & CSV xuất theo buổi
+├── data/                             # Local runtime storage (git-ignored to protect biometric privacy)
+│   ├── attendance.db                 # SQLite database
+│   ├── enrolled_faces/               # Aligned 112×112 crops, raw frames & meta.json per Student ID
+│   ├── snapshots/                    # Check-in evidence snapshots
+│   └── exports/                      # Generated Excel (.xlsx) & CSV attendance reports
 │
-├── benchmarks/                       # Thực nghiệm định lượng & Biểu đồ khoa học
-│   ├── run_all_benchmarks.py         # Chạy tự động 4 thí nghiệm trên dữ liệu lớp (hoặc Olivetti Faces)
-│   ├── BENCHMARK_REPORT.md           # Báo cáo tổng hợp bảng số liệu thực nghiệm
-│   └── plots/                        # 4 biểu đồ PNG độ phân giải 300 DPI
+├── benchmarks/                       # Quantitative experiments & scientific figures
+│   ├── run_all_benchmarks.py         # Automated 4-experiment benchmark runner
+│   ├── BENCHMARK_REPORT.md           # Quantitative metrics report
+│   └── plots/                        # 4 publication-ready 300-DPI PNG figures
 │
 └── tests/
-    └── test_attendance_system.py     # Bộ 10 bài kiểm thử đơn vị & tích hợp tự động (Pytest)
+    └── test_attendance_system.py     # 10 automated unit & end-to-end integration tests (Pytest)
 ```
 
 ---
 
-## 5. Hướng dẫn Cài đặt & Sử dụng
+## 5. Installation & Quick Start
 
-### Bước 1: Cài đặt Môi trường (Chỉ làm 1 lần đầu)
+### Step 1: One-Time Environment Setup
 ```bash
 git clone https://github.com/lebatiep/Attendance.git
 cd Attendance
 ```
-* **Trên Windows:** Nháy đúp chạy **`1_Cai_Dat_Moi_Truong.bat`** *(tự động tạo `.venv`, cài thư viện và kiểm định 3 mô hình trong `models/`)*.
-* **Hoặc chạy bằng dòng lệnh:**
+* **Windows One-Click Setup:** Double-click **`1_Cai_Dat_Moi_Truong.bat`** *(creates `.venv`, installs dependencies, and verifies all 3 bundled models in `models/`)*.
+* **Manual CLI Setup:**
   ```powershell
   python -m venv .venv
   .venv\Scripts\activate
   pip install -r requirements.txt
   python models/download_models.py
   ```
-* *Lưu ý trên Laptop MSI GF63 Thin:* Nếu Windows báo chưa thấy Webcam, hãy nhấn tổ hợp phím cứng **`Fn + F6`** để bật nguồn Camera tích hợp.
+* *Hardware Note (MSI GF63 Thin):* If Windows does not detect the integrated webcam, press **`Fn + F6`** to enable the hardware camera switch.
 
 ---
 
-### Bước 2: Sử dụng qua Cổng Quản trị Web USTH ERP Offline (Khuyên dùng — Đầy đủ tính năng nhất)
-Nháy đúp **`4_Chay_Web_Dashboard.bat`** (hoặc chạy `.venv\Scripts\python.exe web_app.py`). Hệ thống tự động chọn cổng trống (mặc định **`http://127.0.0.1:8080`**) và mở trình duyệt với 4 phân khu trực quan:
+### Step 2: Offline USTH ERP Web Portal (Recommended — Full Management & Kiosk Suite)
+Double-click **`4_Chay_Web_Dashboard.bat`** (or run `.venv\Scripts\python.exe web_app.py`). The server automatically picks an available localhost port (default **`http://127.0.0.1:8080`**) and opens your browser across 4 streamlined modules:
 
-1. **Tab `Danh sách Sinh viên` — Nhập danh sách lớp & Quản lý hồ sơ:**
-   - Bấm **`+ Nhập hàng loạt (Excel / Ảnh / ZIP)`**: Tải lên file Excel danh sách lớp của trường (cột `MSV`, `Họ và tên`, `Lớp` — có sẵn nút *Tải file Excel mẫu*), hoặc kéo thả cùng lúc hàng chục ảnh thẻ (`MSV.jpg` / `MSV_Họ tên.jpg`) hay gói `.zip`.
-   - Hỗ trợ lọc theo Lớp, lọc trạng thái (*Đã có Face ID / Chưa thu thập / Có mặt / Vắng*), tìm nhanh MSV có tô sáng từ khóa, tìm họ tên không dấu, thêm/sửa/xóa lẻ hoặc xóa hàng loạt, và xuất **Gói dữ liệu lớp (`.zip`)** để sao lưu offline.
-2. **Tab `Thu thập Khuôn mặt` — Dẫn hướng 5 góc mặt trực tiếp hoặc Tải ảnh:**
-   - Gõ **`MSV`** (tự động điền Họ tên & Lớp từ danh sách đã nạp, hoặc gõ tên mới để thêm trực tiếp).
-   - Chọn **Bắt đầu chụp 5 góc mặt từ Webcam**: Khung camera hiển thị khung 4 góc tối giản kèm mũi tên chỉ hướng lần lượt **1. Nhìn thẳng $\to$ 2. Quay trái $\to$ 3. Quay phải $\to$ 4. Ngửa lên $\to$ 5. Cúi xuống** và tự động chụp khi đạt góc chuẩn. Hoặc chọn tải lên 1–8 ảnh chân dung có sẵn.
-3. **Tab `Điểm danh Hôm nay` — Kiosk Camera & Đối chiếu Cặp ảnh:**
-   - Sinh viên bước vào vùng `40–145 cm` trước màn hình và vẫy tay chào để điểm danh.
-   - Xem trực tiếp danh sách **Đã có mặt** (bấm vào cặp ảnh để mở cửa sổ phóng to đối chiếu *Ảnh hồ sơ gốc* và *Ảnh lúc điểm danh*), chuyển sang tab **Chưa điểm danh** để kiểm tra sinh viên vắng hoặc bấm **Điểm danh tay**, và tải ngay file **Excel (`.xlsx`)** phân màu Có mặt / Vắng mặt.
-4. **Tab `Lịch sử & Cấu hình`:** Tra cứu lại nhật ký và xuất báo cáo Excel/CSV của các ngày học trước; tinh chỉnh trực tiếp nguồn Camera, ngưỡng Cosine $\theta$, thời gian Cooldown, khoảng cách Pinhole và chế độ tiết kiệm CPU.
+1. **`Student Roster` (`Danh sách Sinh viên`) — Bulk Import & Biometric Backup:**
+   - Click **`+ Bulk Import (Excel / Photos / ZIP)`** to upload an official `.xlsx` student list (`Student ID` & `Full Name`, with a downloadable `.xlsx` template), drag-and-drop portrait photos (`<StudentID>.jpg` or `<StudentID>_<FullName>.jpg`), or restore an offline `.zip` backup bundle.
+   - Instant keyword-highlighted Student ID search, accent-insensitive name search, Face ID / Attendance status filtering, inline quick add/edit/bulk-delete, and `.xlsx` / `.zip` export.
+2. **`Face Enrollment` (`Thu thập Khuôn mặt`) — Instant `Student ID + Enter` 5-Pose Capture:**
+   - Uses a dedicated **`/enroll_feed`** camera viewfinder completely isolated from the attendance engine.
+   - Simply type the **Student ID (`MSV`)**, verify the automatically displayed **Full Name**, and press **`Enter`** to start guided 5-angle capture (**1. Frontal $\to$ 2. Turn Left $\to$ 3. Turn Right $\to$ 4. Tilt Up $\to$ 5. Tilt Down**) with minimalist directional arrows. Once all 5 poses are saved, the Student ID field auto-selects for the next student immediately.
+3. **`Today's Attendance` (`Điểm danh Hôm nay`) — Live Kiosk & Photo-Pair Verification:**
+   - Students step within `40–145 cm` of the camera (`/video_feed`) and wave to check in.
+   - Click any check-in photo pair to compare the **Live Check-in Snapshot** side-by-side against the **Enrolled Reference Portrait** and all 5 enrolled angles, perform 1-click manual check-ins for absent students, or export a color-coded **Excel (`.xlsx`)** report.
+4. **`History & Settings` (`Lịch sử & Cấu hình`):** Browse attendance logs from any past session date, re-export historical `.xlsx` / `.csv` sheets, and tune live CV parameters (camera source, SFace Cosine threshold $\theta$, Cooldown window, Pinhole distance bounds, and `MOG2` idle sleep).
 
 ---
 
-### Bước 3: Sử dụng qua Giao diện Desktop Kiosk & CLI (Tối ưu trình chiếu HDMI `1280×720`)
+### Step 3: Desktop HDMI Kiosk (`1280×720`) & CLI Enrollment
 
-* **Nạp danh sách Excel & Thu thập 5 hướng bằng cửa sổ Desktop:**
+* **Import an Excel Roster & Run 5-Pose Desktop Enrollment:**
   ```powershell
-  .venv\Scripts\python.exe enroll_app.py --roster danh_sach_lop.xlsx
+  .venv\Scripts\python.exe enroll_app.py --roster danh_sach_lop_mau.xlsx
   ```
-  *(Từ các lần sau chỉ cần nháy đúp **`2_Thu_Thap_Du_Lieu_Lop.bat`**, gõ `MSV` rồi nhấn `Enter` để chụp 5 hướng; hoặc nhập hàng loạt từ thư mục ảnh bằng `python enroll_app.py --import-folder duong_dan_anh`).*
+  *(On subsequent runs, double-click **`2_Thu_Thap_Du_Lieu_Lop.bat`**, enter the Student ID, and press `Enter`; or batch-enroll a photo folder via `python enroll_app.py --import-folder path_to_photos`).*
 
-* **Khởi chạy màn hình Kiosk Điểm danh `1280×720`:**
-  Nháy đúp **`3_Chay_Kiosk_Diem_Danh.bat`** (hoặc `.venv\Scripts\python.exe attendance_app.py`).  
-  Để chạy thử trên tệp video có sẵn hoặc chế độ giả lập không cần Webcam:
+* **Launch the `1280×720` Desktop Attendance Kiosk:**
+  Double-click **`3_Chay_Kiosk_Diem_Danh.bat`** (or `.venv\Scripts\python.exe attendance_app.py`).  
+  To test against a pre-recorded video or deterministic synthetic stream without a physical webcam:
   ```powershell
-  .venv\Scripts\python.exe attendance_app.py --source video_cua_lop.mp4
+  .venv\Scripts\python.exe attendance_app.py --source classroom_video.mp4
   .venv\Scripts\python.exe attendance_app.py --source synthetic --debug
   ```
 
-#### Bảng phím tắt điều khiển trực tiếp trên cửa sổ Desktop Kiosk
+#### Desktop Kiosk Live Hotkeys
 
-| Phím | Chức năng Điều khiển | Ý nghĩa Kỹ thuật & Trình diễn |
+| Key | Action | Technical & Demonstration Purpose |
 | :---: | :--- | :--- |
-| **`M`** | Đổi chế độ **`VẪY TAY CHÀO`** $\leftrightarrow$ **`NHÌN THẲNG NHANH`** | Chuyển linh hoạt giữa Kiosk chống giả mạo và Cổng kiểm soát nhanh (`0.55s`) |
-| **`D`** | Bật / Tắt lớp phủ **`DEBUG CV`** | Trực quan hóa mặt nạ da `YCbCr`, trường mũi tên `Optical Flow`, `5 Landmarks` & ảnh `112×112` |
-| **`C`** | Bật / Tắt **`YCbCr-CLAHE`** | So sánh trực tiếp A/B hiệu quả khử ngược sáng phòng học |
-| **`H`** | Đổi nóng **`YuNet (CNN)`** $\leftrightarrow$ **`Haar Cascade`** | Đối chiếu tốc độ & khả năng bắt góc nghiêng giữa Deep Learning và Viola-Jones |
-| **`K`** | Hiệu chuẩn tiêu cự **`Pinhole`** ở `70 cm` | Căn chỉnh tham số $f_x$ trong công thức $Z_c = f_x W / w$ theo webcam thực tế |
-| **`R`** | Nạp nóng lại CSDL SQLite & cây `FLANN` | Cập nhật danh sách sinh viên mới mà không cần khởi động lại Kiosk |
-| **`E`** | Xuất ngay Báo cáo **Excel (`.xlsx`)** & **`.csv`** | Lưu bảng tổng hợp điểm danh Tiếng Việt phân màu Có mặt / Vắng mặt vào `data/exports/` |
-| **`Q` / `ESC`** | Thoát an toàn | Đóng luồng đọc camera và luồng nhận diện nền |
+| **`M`** | Toggle **`HAND-WAVE`** $\leftrightarrow$ **`DIRECT GAZE`** | Switch between active optical-flow anti-spoofing and fast turnstile mode (`0.55 s`) |
+| **`D`** | Toggle **`DEBUG CV`** Overlay | Visualize `YCbCr` skin masks, `Optical Flow` vectors, `5 Landmarks` & `112×112` aligned crops |
+| **`C`** | Toggle **`YCbCr-CLAHE`** | Live A/B comparison of classroom backlight compensation |
+| **`H`** | Hot-swap **`YuNet (CNN)`** $\leftrightarrow$ **`Haar Cascade`** | Compare deep anchor-free detection vs. classical Viola-Jones speed & pose robustness |
+| **`K`** | Calibrate **`Pinhole`** Focal Length at `70 cm` | Calibrate effective focal length $f_x$ in $Z_c = f_x W / w$ for any webcam lens |
+| **`R`** | Hot-reload SQLite DB & `FLANN` Index | Reload newly enrolled students without restarting the Kiosk |
+| **`E`** | Export **Excel (`.xlsx`)** & **`.csv`** Report | Save formatted attendance spreadsheets directly into `data/exports/` |
+| **`Q` / `ESC`** | Graceful Exit | Safely shut down camera capture and background recognition threads |
 
 ---
 
-## 6. Thực nghiệm Định lượng & Kiểm thử Tự động
+## 6. Quantitative Benchmarks & Automated Testing
 
-### 6.1. Tự động Sinh Đồ thị Báo cáo Khoa học (300 DPI)
-Nháy đúp **`5_Chay_Thuc_Nghiem_Bao_Cao.bat`** (hoặc `.venv\Scripts\python.exe benchmarks\run_all_benchmarks.py`). Công cụ tự động ưu tiên chạy trên dữ liệu thật của lớp trong `data/enrolled_faces/` (hoặc tập ảnh khuôn mặt người thật *Olivetti Faces — 40 người × 10 ảnh*) để xuất báo cáo tại [`benchmarks/BENCHMARK_REPORT.md`](benchmarks/BENCHMARK_REPORT.md) kèm 4 biểu đồ `300 DPI`:
+### 6.1. Reproducing Scientific Figures (`300 DPI`)
+Double-click **`5_Chay_Thuc_Nghiem_Bao_Cao.bat`** (or run `.venv\Scripts\python.exe benchmarks\run_all_benchmarks.py`). The benchmark suite evaluates enrolled classroom faces (or the real-human *AT&T Olivetti Faces* dataset — 40 subjects $\times$ 10 images) and generates [`benchmarks/BENCHMARK_REPORT.md`](benchmarks/BENCHMARK_REPORT.md) alongside 4 publication-grade `300 DPI` plots:
 
-1. **Thực nghiệm 1 — Phát hiện khuôn mặt (`Viola-Jones Haar Cascade` vs. `YuNet CNN`):**  
+1. **Experiment 1 — Face Detection (`Viola-Jones Haar Cascade` vs. `YuNet CNN`):**  
    ![Detector Comparison](benchmarks/plots/1_detector_haar_vs_yunet.png)
-2. **Thực nghiệm 2 — `Hand-crafted HOG` vs. `Deep CNN SFace (128-D)` trên đường cong ROC & Precision–Recall:**  
+2. **Experiment 2 — `Hand-crafted HOG` vs. `Deep CNN SFace (128-D)` on ROC & Precision–Recall Curves:**  
    ![ROC PR Curves](benchmarks/plots/2_roc_pr_hog_vs_cnn.png)
-3. **Thực nghiệm 3 — Nghiên cứu cắt giảm (`Ablation Study`: Ngược sáng + Nghiêng đầu + Nhòe chuyển động):**  
+3. **Experiment 3 — Component Ablation Study (`Backlight + Head Tilt + Motion Blur`):**  
    ![Ablation Study](benchmarks/plots/3_ablation_study.png)
-4. **Thực nghiệm 4 — Khả năng mở rộng công nghiệp `FLANN KD-Tree` (`50` $\to$ `50.000` vectors) & Tỉ lệ chặn giả mạo:**  
+4. **Experiment 4 — `FLANN KD-Tree` Industrial Scalability (`50` $\to$ `50,000` vectors) & Spoof Rejection Rate:**  
    ![FLANN Scalability](benchmarks/plots/4_flann_industrial_scalability.png)
 
-### 6.2. Chạy Bộ Kiểm thử Tự động (`Pytest`)
+### 6.2. Running the Automated Test Suite (`Pytest`)
 ```powershell
 .venv\Scripts\python.exe -m pytest -v
 ```
-Bộ kiểm thử gồm **10 kịch bản tự động** trong [`tests/test_attendance_system.py`](tests/test_attendance_system.py) kiểm chứng toàn diện từ tiền xử lý `YCbCr-CLAHE`, khoảng cách `Pinhole 3D`, căn chỉnh `5-Point Affine`, lọc nhòe `Laplacian`, theo vết đa đối tượng `Time-Adaptive SORT`, bắt vẫy tay & chặn giả mạo `Optical Flow`, đối sánh `HOG / SFace / FLANN`, lưu trữ `SQLite / Excel` đến luồng giao diện Kiosk & Web.
+Executes **10 automated unit and integration tests** in [`tests/test_attendance_system.py`](tests/test_attendance_system.py), verifying `YCbCr-CLAHE` normalization, `3D Pinhole` depth & calibration, `5-Point Affine` alignment, `Laplacian` blur rejection, `Time-Adaptive SORT` multi-person tracking, `Optical Flow` hand-wave liveness & spoof blocking, `HOG / SFace / FLANN` equivalence, `SQLite / Excel` persistence, and `1280×720` Kiosk & Web module integrity.

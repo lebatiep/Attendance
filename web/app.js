@@ -13,15 +13,9 @@
     "5. Cúi xuống",
   ];
 
-  const SECTION_TITLES = {
-    live: "Điểm danh Hôm nay",
-    enroll: "Thu thập Khuôn mặt",
-    roster: "Danh sách Sinh viên",
-    history: "Lịch sử & Cấu hình",
-  };
+  const VALID_SECTIONS = new Set(["live", "enroll", "roster", "history"]);
 
   let activeSection = "live";
-  let liveTabMode = "present"; // "present" | "absent"
   let dashboardData = null;
   let allStudents = [];
   let todayAttendance = [];
@@ -32,7 +26,6 @@
   let settingsInitialized = false;
   let toastTimer = null;
 
-  // ---------------- Helpers ----------------
   function $(id) {
     return document.getElementById(id);
   }
@@ -77,7 +70,7 @@
     box.className = isError ? "toast-banner error" : "toast-banner";
     box.classList.remove("hidden");
     if (toastTimer) clearTimeout(toastTimer);
-    toastTimer = setTimeout(() => box.classList.add("hidden"), 3600);
+    toastTimer = setTimeout(() => box.classList.add("hidden"), 3500);
   }
 
   async function apiJson(url, options = {}) {
@@ -111,21 +104,33 @@
   setInterval(updateClock, 1000);
   updateClock();
 
-  // ---------------- Section Navigation (Single MJPEG Stream Reuse) ----------------
+  // ---------------- Section Navigation ----------------
   function attachStreamToActiveView() {
     const liveImg = $("live-stream-img");
     const enrImg = $("enroll-stream-img");
     if (activeSection === "enroll") {
-      if (liveImg) liveImg.removeAttribute("src");
-      if (enrImg && !enrImg.getAttribute("src")) enrImg.setAttribute("src", "/video_feed");
+      if (liveImg && liveImg.getAttribute("src")) liveImg.removeAttribute("src");
+      if (enrImg && !(enrImg.getAttribute("src") || "").startsWith("/enroll_feed")) {
+        enrImg.setAttribute("src", `/enroll_feed?t=${Date.now()}`);
+      }
     } else if (activeSection === "live") {
-      if (enrImg) enrImg.removeAttribute("src");
-      if (liveImg && !liveImg.getAttribute("src")) liveImg.setAttribute("src", "/video_feed");
+      if (enrImg && enrImg.getAttribute("src")) enrImg.removeAttribute("src");
+      if (liveImg && !(liveImg.getAttribute("src") || "").startsWith("/video_feed")) {
+        liveImg.setAttribute("src", `/video_feed?t=${Date.now()}`);
+      }
+    } else {
+      if (liveImg && liveImg.getAttribute("src")) liveImg.removeAttribute("src");
+      if (enrImg && enrImg.getAttribute("src")) enrImg.removeAttribute("src");
     }
   }
 
   function switchSection(name) {
-    if (!SECTION_TITLES[name]) return;
+    if (!VALID_SECTIONS.has(name)) return;
+    if (activeSection === "enroll" && name !== "enroll" && enrollPollTimer) {
+      clearInterval(enrollPollTimer);
+      enrollPollTimer = null;
+      apiJson("/api/enroll/session/cancel", { method: "POST" }).catch(() => {});
+    }
     activeSection = name;
     ["live", "enroll", "roster", "history"].forEach((sec) => {
       const el = $(`section-${sec}`);
@@ -134,23 +139,17 @@
     document.querySelectorAll(".nav-tab").forEach((btn) => {
       btn.classList.toggle("active", btn.dataset.nav === name);
     });
-    const bc = $("breadcrumb-current");
-    if (bc) bc.textContent = SECTION_TITLES[name];
 
     attachStreamToActiveView();
-    if (name === "history") {
+    if (name === "enroll") {
+      setTimeout(() => $("enr-sid")?.focus(), 60);
+    } else if (name === "history") {
       loadHistoryForDate($("hist-date-input").value || (dashboardData && dashboardData.today));
     }
   }
 
   document.querySelectorAll(".nav-tab").forEach((btn) => {
     btn.addEventListener("click", () => switchSection(btn.dataset.nav));
-  });
-  document.querySelectorAll("[data-jump]").forEach((link) => {
-    link.addEventListener("click", (e) => {
-      e.preventDefault();
-      switchSection(link.dataset.jump);
-    });
   });
 
   // ---------------- Dashboard Polling & Rendering ----------------
@@ -163,10 +162,9 @@
 
       renderHeaderAndKpis(data);
       renderCameraControls(data);
-      populateClassDropdowns(allStudents);
       renderLiveTables(allStudents, todayAttendance);
       renderRosterTable();
-      populateRosterDatalist(allStudents);
+      syncEnrollLookup();
 
       if (!settingsInitialized) {
         fillSettingsForm(data);
@@ -176,10 +174,8 @@
         historyDate = data.today;
         if ($("hist-date-input")) $("hist-date-input").value = historyDate;
       }
-      renderHistoryDateChips(data.session_dates || [], data.today);
-    } catch (_) {
-      // Giữ giao diện mượt nếu server đang bận xử lý batch ảnh lớn
-    }
+      renderHistoryDateChips(data.session_dates || []);
+    } catch (_) {}
   }
 
   function renderHeaderAndKpis(data) {
@@ -200,7 +196,6 @@
     $("kpi-absent").textContent = `${absentCnt} SV`;
     $("kpi-enrolled").textContent = `${enrolledCnt} / ${total}`;
     $("kpi-vectors").textContent = `${data.cv_state.enrolled_vectors} vectors đặc trưng 128-D`;
-    $("nav-bell-badge").textContent = String(presentCnt);
 
     $("cnt-present-pill").textContent = String(presentCnt);
     $("cnt-absent-pill").textContent = String(absentCnt);
@@ -209,14 +204,7 @@
   function renderCameraControls(data) {
     const cv = data.cv_state;
     const cam = data.camera;
-
     const modeVi = cv.greeting_mode === "HAND_WAVE" ? "Vẫy tay chào" : "Nhìn thẳng nhanh";
-    $("kpi-mode").textContent = modeVi;
-    $("kpi-cam-status").textContent = cam.paused
-      ? "Camera đang tạm dừng"
-      : cam.is_synthetic
-      ? `Luồng giả lập • ${cam.fps} FPS`
-      : `Webcam trực tiếp • ${cam.fps} FPS`;
 
     $("btn-cam-toggle").textContent = cam.paused ? "Bật Camera" : "Tạm dừng Camera";
     $("btn-cam-toggle").className = cam.paused ? "btn btn-green btn-sm" : "btn btn-outline btn-sm";
@@ -230,31 +218,8 @@
     $("btn-toggle-debug").classList.toggle("is-on", Boolean(cv.debug_overlay));
   }
 
-  function populateClassDropdowns(students) {
-    const counts = {};
-    students.forEach((s) => {
-      const c = (s.class_name || "").trim();
-      if (c) counts[c] = (counts[c] || 0) + 1;
-    });
-    const classes = Object.keys(counts).sort();
-
-    [
-      { id: "filter-class", allText: `Lớp: Tất cả (${students.length})` },
-      { id: "live-export-class", allText: "Tất cả lớp" },
-    ].forEach(({ id, allText }) => {
-      const sel = $(id);
-      if (!sel) return;
-      const prev = sel.value || "ALL";
-      sel.innerHTML =
-        `<option value="ALL">${esc(allText)}</option>` +
-        classes.map((c) => `<option value="${esc(c)}">${esc(c)} (${counts[c]})</option>`).join("");
-      sel.value = classes.includes(prev) ? prev : "ALL";
-    });
-  }
-
   // ---------------- Tab 1: Live Attendance & Absent Tables ----------------
   function setLiveSubTab(mode) {
-    liveTabMode = mode;
     $("tab-att-present").classList.toggle("active", mode === "present");
     $("tab-att-absent").classList.toggle("active", mode === "absent");
     $("wrap-present-table").classList.toggle("hidden", mode !== "present");
@@ -262,7 +227,7 @@
     $("live-table-hint").innerHTML =
       mode === "present"
         ? "Bấm vào cặp ảnh để phóng to đối chiếu <strong>Ảnh lúc điểm danh</strong> và <strong>Ảnh hồ sơ gốc</strong>."
-        : "Danh sách sinh viên chưa điểm danh hôm nay — có thể bấm <strong>Điểm danh tay</strong> hoặc <strong>Chụp mặt</strong>.";
+        : "Danh sách sinh viên chưa điểm danh hôm nay — có thể bấm <strong>Điểm danh tay</strong>.";
   }
 
   $("tab-att-present").addEventListener("click", () => setLiveSubTab("present"));
@@ -270,17 +235,12 @@
 
   function renderLiveTables(students, logs) {
     const cacheBust = dashboardData ? dashboardData.selected_date : "";
-    const clsFilter = ($("live-export-class")?.value || "ALL").toUpperCase();
 
-    // 1. Present logs (lấy bản ghi mới nhất cho mỗi lượt)
-    const filteredLogs = logs.filter(
-      (r) => clsFilter === "ALL" || (r.class_name || "").toUpperCase() === clsFilter
-    );
     const pTbody = $("live-present-tbody");
-    if (!filteredLogs.length) {
+    if (!logs.length) {
       pTbody.innerHTML = `<tr><td colspan="4" style="padding:36px 12px;text-align:center;color:#94a3b8">Chưa có sinh viên nào điểm danh trong phiên hôm nay.</td></tr>`;
     } else {
-      pTbody.innerHTML = filteredLogs
+      pTbody.innerHTML = logs
         .map((r, idx) => {
           const timeOnly = String(r.checkin_time || "").slice(-8);
           const snapImg = r.snapshot_url
@@ -305,10 +265,7 @@
               </td>
               <td>
                 <div style="font-weight:700;color:#20328f">${esc(r.full_name)}</div>
-                <div style="font-size:11.5px;color:#64748b">
-                  <strong style="color:#e31e24">${esc(r.student_id)}</strong>
-                  ${r.class_name ? " &bull; " + esc(r.class_name) : ""}
-                </div>
+                <div style="font-size:11.5px;color:#e31e24;font-weight:700">${esc(r.student_id)}</div>
               </td>
               <td style="text-align:right">
                 <div style="font-weight:700;color:#111827">${esc(timeOnly)}</div>
@@ -323,11 +280,11 @@
 
       pTbody.querySelectorAll(".photo-pair-btn").forEach((btn) => {
         btn.addEventListener("click", () => {
-          const r = filteredLogs[Number(btn.dataset.logIdx)];
+          const r = logs[Number(btn.dataset.logIdx)];
           const st = students.find((s) => s.student_id === r.student_id);
           openPhotoModal({
             title: `${r.full_name} (${r.student_id})`,
-            meta: `Thời gian: ${r.checkin_time} ${r.class_name ? "• Lớp: " + r.class_name : ""}`,
+            meta: `Thời gian: ${r.checkin_time}`,
             refUrl: r.avatar_url,
             snapUrl: r.snapshot_url || r.avatar_url,
             sampleUrls: st ? st.sample_urls : [],
@@ -348,13 +305,8 @@
       });
     }
 
-    // 2. Absent students
     const presentIds = new Set(logs.map((r) => r.student_id));
-    const absentList = students.filter(
-      (s) =>
-        !presentIds.has(s.student_id) &&
-        (clsFilter === "ALL" || (s.class_name || "").toUpperCase() === clsFilter)
-    );
+    const absentList = students.filter((s) => !presentIds.has(s.student_id));
     const aTbody = $("live-absent-tbody");
     if (!absentList.length) {
       aTbody.innerHTML = `<tr><td colspan="4" style="padding:36px 12px;text-align:center;color:#16a34a;font-weight:600">Tất cả sinh viên trong danh sách đều đã có mặt!</td></tr>`;
@@ -373,9 +325,7 @@
               <td>${av}</td>
               <td>
                 <div style="font-weight:700;color:#20328f">${esc(s.full_name)}</div>
-                <div style="font-size:11.5px;color:#64748b"><strong style="color:#e31e24">${esc(
-                  s.student_id
-                )}</strong> ${s.class_name ? "&bull; " + esc(s.class_name) : ""}</div>
+                <div style="font-size:11.5px;color:#e31e24;font-weight:700">${esc(s.student_id)}</div>
               </td>
               <td style="text-align:center">${facePill}</td>
               <td style="text-align:right;white-space:nowrap">
@@ -404,11 +354,6 @@
     }
   }
 
-  $("live-export-class").addEventListener("change", () => {
-    renderLiveTables(allStudents, todayAttendance);
-  });
-
-  // Camera toolbar controls
   $("btn-cam-toggle").addEventListener("click", async () => {
     try {
       const paused = dashboardData?.camera?.paused;
@@ -447,8 +392,7 @@
   });
 
   $("btn-export-today-xlsx").addEventListener("click", () => {
-    const cls = $("live-export-class").value || "ALL";
-    window.open(`/api/export_xlsx?class_name=${encodeURIComponent(cls)}`, "_blank");
+    window.open("/api/export_xlsx", "_blank");
   });
 
   $("btn-reset-today").addEventListener("click", async () => {
@@ -462,39 +406,45 @@
     }
   });
 
-  // ---------------- Tab 2: Interactive 5-Pose Enrollment & Photo Upload ----------------
-  function populateRosterDatalist(students) {
-    const dl = $("roster-datalist");
-    if (!dl) return;
-    dl.innerHTML = students
-      .map(
-        (s) =>
-          `<option value="${esc(s.student_id)}">${esc(s.full_name)} ${
-            s.class_name ? "(" + esc(s.class_name) + ")" : ""
-          }</option>`
-      )
-      .join("");
-  }
-
+  // ---------------- Tab 2: MSV + Enter Instant 5-Pose Enrollment ----------------
   function syncEnrollLookup() {
-    const sid = $("enr-sid").value.trim().toUpperCase();
-    const badge = $("enr-lookup-badge");
+    const sid = ($("enr-sid")?.value || "").trim().toUpperCase();
+    const nameEl = $("enr-display-name");
+    const statusEl = $("enr-display-status");
+    const boxEl = $("enr-student-display");
+    if (!nameEl || !statusEl || !boxEl) return null;
+
     if (!sid) {
-      badge.textContent = "";
-      return;
+      nameEl.textContent = "--";
+      nameEl.style.color = "#64748b";
+      boxEl.style.background = "#f1f5fc";
+      boxEl.style.borderColor = "#d5dfef";
+      statusEl.classList.add("hidden");
+      return null;
     }
+
     const found = allStudents.find((s) => s.student_id === sid);
     if (found) {
-      $("enr-name").value = found.full_name;
-      $("enr-class").value = found.class_name || "";
-      badge.style.color = "#16a34a";
-      badge.textContent =
-        found.num_samples > 0
-          ? `Đã có trong danh sách: ${found.full_name} (đang có ${found.num_samples} mẫu — chụp mới sẽ cập nhật đè)`
-          : `Đã khớp danh sách lớp: ${found.full_name}`;
+      nameEl.textContent = found.full_name;
+      nameEl.style.color = "#20328f";
+      boxEl.style.background = "#ecfdf5";
+      boxEl.style.borderColor = "#86efac";
+      statusEl.classList.remove("hidden");
+      if (found.num_samples > 0) {
+        statusEl.className = "badge-ok";
+        statusEl.textContent = `Đã có ${found.num_samples} góc`;
+      } else {
+        statusEl.className = "badge-class";
+        statusEl.textContent = "Chưa chụp";
+      }
+      return found;
     } else {
-      badge.style.color = "#20328f";
-      badge.textContent = "MSV mới chưa có trong danh sách — Nhập Họ tên bên dưới để tự thêm mới & thu thập luôn.";
+      nameEl.textContent = "Không tìm thấy MSV trong danh sách";
+      nameEl.style.color = "#e31e24";
+      boxEl.style.background = "#fef2f2";
+      boxEl.style.borderColor = "#fecaca";
+      statusEl.classList.add("hidden");
+      return null;
     }
   }
 
@@ -531,7 +481,7 @@
         if (st.active) {
           pill.className = st.hint_ok ? "badge-ok" : "badge-class";
           pill.textContent = `Góc ${st.step_idx + 1}/${st.total_steps}: ${st.step_short}`;
-          hint.textContent = st.status_hint || st.instruction;
+          hint.textContent = `${st.full_name} (${st.student_id}) — ${st.instruction}`;
           ctrls.classList.remove("hidden");
         } else {
           ctrls.classList.add("hidden");
@@ -542,29 +492,37 @@
             pill.textContent = "Hoàn tất 5/5 góc";
             hint.textContent = st.result_message;
             showToast(st.result_message || "Đã lưu đủ 5 góc mặt thành công!");
-            refreshDashboard();
+            await refreshDashboard();
+            // Sẵn sàng cho sinh viên tiếp theo nhập MSV và ấn Enter luôn
+            $("enr-sid").focus();
+            $("enr-sid").select();
           } else {
             pill.className = "badge-muted";
-            pill.textContent = "Chờ chọn SV";
+            pill.textContent = "Chờ nhập MSV";
           }
         }
       } catch (_) {}
     }, 350);
   }
 
-  $("btn-start-guided-enroll").addEventListener("click", async () => {
+  async function triggerStartGuidedEnroll() {
     const sid = $("enr-sid").value.trim().toUpperCase();
-    const name = $("enr-name").value.trim();
-    const cname = $("enr-class").value.trim();
     if (!sid) {
       showToast("Vui lòng nhập Mã số sinh viên (MSV)!", true);
       $("enr-sid").focus();
       return;
     }
+    const found = syncEnrollLookup();
+    if (!found) {
+      showToast(`MSV ${sid} chưa có trong danh sách sinh viên!`, true);
+      $("enr-sid").focus();
+      $("enr-sid").select();
+      return;
+    }
     try {
       const res = await apiJson("/api/enroll/session/start", {
         method: "POST",
-        body: JSON.stringify({ student_id: sid, full_name: name, class_name: cname }),
+        body: JSON.stringify({ student_id: sid }),
       });
       renderPoseSlots(0, [], true);
       $("enroll-active-controls").classList.remove("hidden");
@@ -572,6 +530,14 @@
       startEnrollPolling();
     } catch (err) {
       showToast(err.message, true);
+    }
+  }
+
+  $("btn-start-guided-enroll").addEventListener("click", triggerStartGuidedEnroll);
+  $("enr-sid").addEventListener("keydown", (e) => {
+    if (e.key === "Enter") {
+      e.preventDefault();
+      triggerStartGuidedEnroll();
     }
   });
 
@@ -588,56 +554,22 @@
     $("enroll-active-controls").classList.add("hidden");
     $("enroll-step-pill").className = "badge-muted";
     $("enroll-step-pill").textContent = "Đã hủy";
+    $("enr-sid").focus();
   });
 
-  $("btn-upload-enroll").addEventListener("click", async () => {
-    const sid = $("enr-sid").value.trim().toUpperCase();
-    const name = $("enr-name").value.trim();
-    const cname = $("enr-class").value.trim();
-    const files = $("enr-upload-files").files;
-    if (!sid || !files || !files.length) {
-      showToast("Vui lòng nhập MSV và chọn ít nhất 1 ảnh chân dung!", true);
-      return;
-    }
-    const btn = $("btn-upload-enroll");
-    btn.disabled = true;
-    btn.textContent = "Đang trích xuất Face ID...";
-    try {
-      const fd = new FormData();
-      fd.append("student_id", sid);
-      fd.append("full_name", name);
-      fd.append("class_name", cname);
-      for (const f of files) fd.append("files", f);
-      const res = await apiJson("/api/enroll_upload", { method: "POST", body: fd });
-      $("enr-upload-files").value = "";
-      showToast(res.message);
-      refreshDashboard();
-    } catch (err) {
-      showToast(err.message, true);
-    } finally {
-      btn.disabled = false;
-      btn.textContent = "Trích xuất Face ID từ Ảnh tải lên";
-    }
-  });
-
-  // Helper to jump from Roster row directly into Tab 2 pre-filled with that student
   function jumpToEnrollStudent(student) {
     $("enr-sid").value = student.student_id;
-    $("enr-name").value = student.full_name;
-    $("enr-class").value = student.class_name || "";
     syncEnrollLookup();
     switchSection("enroll");
   }
 
-  // ---------------- Tab 3: Student Roster Management ----------------
+  // ---------------- Tab 3: Student Roster Management (No Class Column) ----------------
   function getFilteredRoster() {
-    const cls = $("filter-class").value || "ALL";
     const status = $("filter-status").value || "ALL";
     const qSid = stripVi($("quick-mssv").value.trim());
     const qName = stripVi($("search-name").value.trim());
 
     return allStudents.filter((s) => {
-      if (cls !== "ALL" && (s.class_name || "") !== cls) return false;
       if (status === "HAS_FACE" && !(s.num_samples > 0)) return false;
       if (status === "NO_FACE" && s.num_samples > 0) return false;
       if (status === "PRESENT" && !s.last_checkin_time) return false;
@@ -675,7 +607,7 @@
 
     const tbody = $("roster-tbody");
     if (!filtered.length) {
-      tbody.innerHTML = `<tr><td colspan="9" style="padding:40px 12px;text-align:center;color:#94a3b8">Chưa có sinh viên nào khớp bộ lọc. Hãy bấm "+ Nhập hàng loạt" để tải file Excel danh sách lớp!</td></tr>`;
+      tbody.innerHTML = `<tr><td colspan="8" style="padding:40px 12px;text-align:center;color:#94a3b8">Chưa có sinh viên nào khớp bộ lọc. Hãy bấm "+ Nhập hàng loạt" để tải file Excel danh sách lớp!</td></tr>`;
       return;
     }
 
@@ -706,7 +638,6 @@
             <td>${av}</td>
             <td style="font-weight:700;color:#20328f">${highlightSid(s.student_id, rawMssv)}</td>
             <td style="font-weight:600">${esc(s.full_name)}</td>
-            <td>${s.class_name ? `<span class="badge-class">${esc(s.class_name)}</span>` : "--"}</td>
             <td style="text-align:center">${faceBadge}</td>
             <td style="text-align:center">${checkinBadge}</td>
             <td style="text-align:center;white-space:nowrap">
@@ -733,7 +664,7 @@
         const s = filtered[Number(img.dataset.idx)];
         openPhotoModal({
           title: `${s.full_name} (${s.student_id})`,
-          meta: `Lớp: ${s.class_name || "N/A"} • Đã lưu ${s.num_samples} góc khuôn mặt`,
+          meta: `Đã lưu ${s.num_samples} góc khuôn mặt`,
           refUrl: s.avatar_url,
           snapUrl: s.avatar_url,
           sampleUrls: s.sample_urls || [],
@@ -750,7 +681,6 @@
         const s = filtered[Number(btn.dataset.idx)];
         $("add-sid").value = s.student_id;
         $("add-name").value = s.full_name;
-        $("add-class").value = s.class_name || "";
         $("add-name").focus();
       });
     });
@@ -771,12 +701,8 @@
     });
   }
 
-  ["filter-class", "filter-status"].forEach((id) =>
-    $(id).addEventListener("change", renderRosterTable)
-  );
-  ["quick-mssv", "search-name"].forEach((id) =>
-    $(id).addEventListener("input", renderRosterTable)
-  );
+  $("filter-status").addEventListener("change", renderRosterTable);
+  ["quick-mssv", "search-name"].forEach((id) => $(id).addEventListener("input", renderRosterTable));
 
   $("chk-select-all").addEventListener("change", (e) => {
     const filtered = getFilteredRoster();
@@ -807,7 +733,6 @@
   async function saveQuickStudent() {
     const sid = $("add-sid").value.trim().toUpperCase();
     const name = $("add-name").value.trim();
-    const cname = $("add-class").value.trim();
     if (!sid || !name) {
       showToast("Vui lòng nhập đủ Mã SV và Họ tên!", true);
       return;
@@ -815,7 +740,7 @@
     try {
       const res = await apiJson("/api/students", {
         method: "POST",
-        body: JSON.stringify({ student_id: sid, full_name: name, class_name: cname }),
+        body: JSON.stringify({ student_id: sid, full_name: name }),
       });
       $("add-sid").value = "";
       $("add-name").value = "";
@@ -827,7 +752,7 @@
   }
 
   $("btn-quick-save-student").addEventListener("click", saveQuickStudent);
-  ["add-sid", "add-name", "add-class"].forEach((id) => {
+  ["add-sid", "add-name"].forEach((id) => {
     $(id).addEventListener("keydown", (e) => {
       if (e.key === "Enter") {
         e.preventDefault();
@@ -920,8 +845,6 @@
     try {
       const fd = new FormData();
       selectedBulkFiles.forEach((f) => fd.append("files", f));
-      fd.append("default_class", $("bulk-default-class").value.trim());
-      fd.append("force_class", $("bulk-force-class").checked ? "true" : "false");
 
       const res = await apiJson("/api/bulk_import", { method: "POST", body: fd });
       const r = res.report;
@@ -954,7 +877,7 @@
   });
 
   // ---------------- Tab 4: History & CV Settings ----------------
-  function renderHistoryDateChips(dates, todayStr) {
+  function renderHistoryDateChips(dates) {
     const wrap = $("hist-dates-chips");
     if (!wrap) return;
     if (!dates.length) {
@@ -986,11 +909,11 @@
     historyDate = dateStr;
     try {
       const data = await apiJson(`/api/dashboard?session_date=${encodeURIComponent(dateStr)}`);
-      renderHistoryDateChips(data.session_dates || [], data.today);
+      renderHistoryDateChips(data.session_dates || []);
       const logs = data.attendance || [];
       const tbody = $("hist-logs-tbody");
       if (!logs.length) {
-        tbody.innerHTML = `<tr><td colspan="5" style="padding:36px 12px;text-align:center;color:#94a3b8">Không có lượt điểm danh nào trong ngày ${esc(
+        tbody.innerHTML = `<tr><td colspan="4" style="padding:36px 12px;text-align:center;color:#94a3b8">Không có lượt điểm danh nào trong ngày ${esc(
           dateStr
         )}.</td></tr>`;
         return;
@@ -1009,7 +932,6 @@
                 <div style="font-weight:700;color:#20328f">${esc(r.full_name)}</div>
                 <div style="font-size:11.5px;color:#e31e24;font-weight:700">${esc(r.student_id)}</div>
               </td>
-              <td>${r.class_name ? `<span class="badge-class">${esc(r.class_name)}</span>` : "--"}</td>
               <td><span class="badge-ok">${esc(r.greeting_type)}</span></td>
               <td style="text-align:right;font-weight:600">${esc(r.checkin_time)}</td>
             </tr>`;

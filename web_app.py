@@ -37,8 +37,9 @@ from pydantic import BaseModel
 
 from enroll_app import (
     POSE_STEPS,
+    _draw_minimal_face_box,
+    _draw_pose_guide_overlay,
     _evaluate_pose_step,
-    _render_enroll_hud,
     rebuild_db_from_enrolled_dir,
     save_enrolled_samples_to_disk_and_db,
 )
@@ -186,47 +187,90 @@ class WebKioskRuntime:
             "is_synthetic": self.is_synthetic_fallback,
         }
 
-    def process_enroll_frame(self, raw_frame: np.ndarray, dt: float) -> Optional[np.ndarray]:
-        """Xử lý 1 khung hình cho phiên Thu thập 5 hướng trực tiếp trên giao diện Web."""
+    def _draw_web_enroll_viewport(
+        self,
+        frame_bgr: np.ndarray,
+        det: Any,
+        active: bool,
+        step_idx: int,
+        step_tag: str,
+        hint_ok: bool,
+        caption: str = "",
+    ) -> np.ndarray:
+        """Kết xuất khung ngắm riêng cho Tab Thu thập Khuôn mặt (tách biệt hoàn toàn với Camera Điểm danh)."""
+        canvas = cv2.resize(frame_bgr, (1280, 720), interpolation=cv2.INTER_LINEAR)
+        sh, sw = frame_bgr.shape[:2]
+        sx, sy = 1280.0 / sw, 720.0 / sh
+
+        face_rect: Optional[Tuple[int, int, int, int]] = None
+        if det is not None:
+            x1, y1, x2, y2 = [int(v * s) for v, s in zip(det.bbox, (sx, sy, sx, sy))]
+            face_rect = (x1, y1, x2, y2)
+            box_col = (90, 230, 115) if (active and hint_ok) else (235, 235, 235)
+            _draw_minimal_face_box(canvas, face_rect, box_col)
+
+        if active and step_idx < len(POSE_STEPS):
+            _draw_pose_guide_overlay(canvas, step_tag, face_rect, hint_ok)
+
+        if caption:
+            pil_img = Image.fromarray(cv2.cvtColor(canvas, cv2.COLOR_BGR2RGB))
+            draw = ImageDraw.Draw(pil_img)
+            font = _get_font(20, True)
+            tw = int(draw.textlength(caption, font=font))
+            pad_x = 20
+            bx1 = max(20, (1280 - tw) // 2 - pad_x)
+            bx2 = min(1260, (1280 + tw) // 2 + pad_x)
+            by1, by2 = 650, 696
+            canvas_bgr = cv2.cvtColor(np.asarray(pil_img), cv2.COLOR_RGB2BGR)
+            ov = canvas_bgr.copy()
+            cv2.rectangle(ov, (bx1, by1), (bx2, by2), (20, 24, 34), -1)
+            cv2.addWeighted(ov, 0.72, canvas_bgr, 0.28, 0, canvas_bgr)
+            pil_img = Image.fromarray(cv2.cvtColor(canvas_bgr, cv2.COLOR_BGR2RGB))
+            draw = ImageDraw.Draw(pil_img)
+            txt_col = (110, 245, 140) if hint_ok else (245, 247, 250)
+            draw.text(((1280 - tw) // 2, by1 + 9), caption, font=font, fill=txt_col)
+            canvas = cv2.cvtColor(np.asarray(pil_img), cv2.COLOR_RGB2BGR)
+
+        return cv2.resize(canvas, (960, 540), interpolation=cv2.INTER_AREA)
+
+    def process_enroll_frame(self, raw_frame: np.ndarray, dt: float) -> np.ndarray:
+        """Xử lý khung hình dành riêng cho Camera Thu thập trên Web (/enroll_feed)."""
+        proc = self.engine.normalizer.apply(raw_frame) if self.engine.clahe_enabled else raw_frame
+        dets = self.engine.detector.detect(proc)
+        primary = dets[0] if dets else None
+
         with self._enroll_lock:
             sess = self.enroll_sess
             if not sess.active:
+                # Chế độ khung ngắm chờ nhập MSV (hoặc vừa chụp xong 5/5 góc): chỉ hiện khung căn mặt sạch sẽ
+                done_caption = ""
                 if sess.done and time.perf_counter() < sess.done_until_ts:
-                    hud = _render_enroll_hud(
-                        raw_frame,
-                        sess.student_id,
-                        sess.full_name,
-                        sess.class_name,
-                        len(POSE_STEPS),
-                        len(POSE_STEPS),
-                        "done",
-                        "HOÀN TẤT THU THẬP 5/5 GÓC MẶT!",
-                        sess.result_message,
-                        True,
-                        None,
-                        0.0,
-                        sess.thumbs,
-                    )
-                    return cv2.resize(hud, (960, 540), interpolation=cv2.INTER_AREA)
-                return None
-
-            proc = self.engine.normalizer.apply(raw_frame) if self.engine.clahe_enabled else raw_frame
-            dets = self.engine.detector.detect(proc)
-            primary = dets[0] if dets else None
+                    done_caption = "Hoàn tất thu thập 5/5 góc mặt!"
+                return self._draw_web_enroll_viewport(
+                    proc,
+                    det=primary,
+                    active=False,
+                    step_idx=0,
+                    step_tag="standby",
+                    hint_ok=bool(done_caption),
+                    caption=done_caption,
+                )
 
             step_idx = len(sess.collected)
             if step_idx >= len(POSE_STEPS):
                 sess.active = False
-                return None
+                return self._draw_web_enroll_viewport(
+                    proc, det=primary, active=False, step_idx=0, step_tag="done", hint_ok=True
+                )
 
-            step_tag, step_instruction, _ = POSE_STEPS[step_idx]
+            step_tag, _, step_short = POSE_STEPS[step_idx]
             min_lap = float(self.cfg["quality"].get("min_laplacian_var", 32.0))
             interval_sec = float(self.cfg["enrollment"].get("auto_capture_interval_sec", 0.65))
             focal_px = float(self.cfg["geometry_pinhole"].get("focal_length_px", 640.0))
             face_w_cm = float(self.cfg["geometry_pinhole"].get("avg_face_width_cm", 15.0))
 
             hint_ok = False
-            hint_msg = "Chưa thấy khuôn mặt — Hãy ngồi vào giữa khung hình"
+            hint_msg = "Đưa khuôn mặt vào giữa khung hình"
             dist_cm = 0.0
             aligned_curr: Optional[np.ndarray] = None
             curr_pose = None
@@ -238,13 +282,13 @@ class WebKioskRuntime:
                 lap_var, _ = compute_sharpness_metrics(aligned_curr)
 
                 if dist_cm > 165.0:
-                    hint_msg = "Ngồi hơi xa — Hãy tiến lại gần camera (~65–95 cm)"
+                    hint_msg = "Ngồi hơi xa — Tiến lại gần camera (~65–95 cm)"
                     sess.hold_ready_sec = 0.0
                 elif dist_cm < 35.0:
-                    hint_msg = "Ngồi quá sát — Hãy lùi nhẹ ra chút"
+                    hint_msg = "Ngồi quá sát — Lùi nhẹ ra một chút"
                     sess.hold_ready_sec = 0.0
                 elif lap_var < min_lap:
-                    hint_msg = f"Ảnh hơi nhòe (Độ nét={lap_var:.0f}) — Giữ yên đầu 0.3s..."
+                    hint_msg = "Giữ yên đầu để lấy nét..."
                     sess.hold_ready_sec = 0.0
                 else:
                     matched, feedback = _evaluate_pose_step(
@@ -298,33 +342,30 @@ class WebKioskRuntime:
                     self.engine.reload_database()
                     sess.active = False
                     sess.done = True
-                    sess.done_until_ts = now + 1.5
+                    sess.done_until_ts = now + 1.8
                     sess.result_message = f"Đã lưu đủ {cnt} góc mặt cho {sess.full_name} ({sess.student_id})!"
                     sess.status_hint = sess.result_message
                     sess.hint_ok = True
 
             cur_idx = len(sess.collected)
             if cur_idx < len(POSE_STEPS):
-                cur_tag, cur_instr, _ = POSE_STEPS[cur_idx]
+                cur_tag, _, cur_short = POSE_STEPS[cur_idx]
+                caption = f"[{cur_idx + 1}/{len(POSE_STEPS)}] {cur_short}  —  {sess.status_hint}"
+                is_active_now = True
             else:
-                cur_tag, cur_instr = "done", "HOÀN TẤT THU THẬP 5/5 GÓC MẶT!"
+                cur_tag = "done"
+                caption = "Hoàn tất thu thập 5/5 góc mặt!"
+                is_active_now = False
 
-            hud = _render_enroll_hud(
+            return self._draw_web_enroll_viewport(
                 proc,
-                sess.student_id,
-                sess.full_name,
-                sess.class_name,
-                cur_idx,
-                len(POSE_STEPS),
-                cur_tag,
-                cur_instr,
-                sess.status_hint,
-                sess.hint_ok,
-                primary if cur_idx < len(POSE_STEPS) else None,
-                dist_cm,
-                sess.thumbs,
+                det=primary,
+                active=is_active_now,
+                step_idx=cur_idx,
+                step_tag=cur_tag,
+                hint_ok=sess.hint_ok,
+                caption=caption,
             )
-            return cv2.resize(hud, (960, 540), interpolation=cv2.INTER_AREA)
 
     def enroll_status_dict(self) -> Dict[str, Any]:
         with self._enroll_lock:
@@ -378,7 +419,8 @@ def index_page() -> Response:
     return HTMLResponse("<h1>Missing web/index.html</h1>", status_code=500)
 
 
-def _mjpeg_generator():
+def _attendance_mjpeg_generator():
+    """Luồng MJPEG dành riêng cho Tab 1: Điểm danh Hôm nay (/video_feed)."""
     rt = get_runtime()
     paused_jpg: Optional[bytes] = None
 
@@ -401,13 +443,40 @@ def _mjpeg_generator():
         rt._latest_raw = frame
         rt.last_fps = fps
 
-        enroll_view = rt.process_enroll_frame(frame, dt=dt)
-        if enroll_view is not None:
-            vis_frame = enroll_view
-        else:
-            out = rt.engine.process_frame(frame, dt=dt, fps=fps)
-            vis_frame = rt.renderer.render_web_viewport(out, debug_overlay=rt.engine.debug_overlay)
+        out = rt.engine.process_frame(frame, dt=dt, fps=fps)
+        vis_frame = rt.renderer.render_web_viewport(out, debug_overlay=rt.engine.debug_overlay)
 
+        ret, jpg = cv2.imencode(".jpg", vis_frame, [int(cv2.IMWRITE_JPEG_QUALITY), 84])
+        if not ret:
+            continue
+        yield b"--frame\r\nContent-Type: image/jpeg\r\n\r\n" + jpg.tobytes() + b"\r\n"
+
+
+def _enroll_mjpeg_generator():
+    """Luồng MJPEG dành riêng cho Tab 2: Thu thập Khuôn mặt (/enroll_feed) — không chạy điểm danh."""
+    rt = get_runtime()
+    paused_jpg: Optional[bytes] = None
+
+    while True:
+        cam = rt.ensure_camera()
+        if cam is None:
+            if paused_jpg is None:
+                ph = _render_paused_Placeholder()
+                ok_e, jpg_p = cv2.imencode(".jpg", ph, [int(cv2.IMWRITE_JPEG_QUALITY), 85])
+                paused_jpg = jpg_p.tobytes() if ok_e else b""
+            yield b"--frame\r\nContent-Type: image/jpeg\r\n\r\n" + paused_jpg + b"\r\n"
+            time.sleep(0.25)
+            continue
+
+        ok, frame, dt, fps = cam.read()
+        if not ok or frame is None:
+            time.sleep(0.02)
+            continue
+
+        rt._latest_raw = frame
+        rt.last_fps = fps
+
+        vis_frame = rt.process_enroll_frame(frame, dt=dt)
         ret, jpg = cv2.imencode(".jpg", vis_frame, [int(cv2.IMWRITE_JPEG_QUALITY), 84])
         if not ret:
             continue
@@ -417,7 +486,14 @@ def _mjpeg_generator():
 @app.get("/video_feed")
 def video_feed() -> StreamingResponse:
     return StreamingResponse(
-        _mjpeg_generator(), media_type="multipart/x-mixed-replace; boundary=frame"
+        _attendance_mjpeg_generator(), media_type="multipart/x-mixed-replace; boundary=frame"
+    )
+
+
+@app.get("/enroll_feed")
+def enroll_feed() -> StreamingResponse:
+    return StreamingResponse(
+        _enroll_mjpeg_generator(), media_type="multipart/x-mixed-replace; boundary=frame"
     )
 
 
@@ -924,25 +1000,25 @@ def api_download_template_xlsx() -> Response:
     wb = Workbook()
     ws = wb.active
     ws.title = "DanhSachLop"
-    ws.merge_cells("A1:D1")
-    ws["A1"] = "DANH SÁCH LỚP HỌC PHẦN (FILE MẪU NHẬP HỆ THỐNG ĐIỂM DANH)"
+    ws.merge_cells("A1:C1")
+    ws["A1"] = "DANH SÁCH SINH VIÊN (FILE MẪU NHẬP HỆ THỐNG ĐIỂM DANH)"
     ws["A1"].font = Font(name="Segoe UI", size=12, bold=True, color="FFFFFF")
     ws["A1"].fill = PatternFill(start_color="20328F", end_color="20328F", fill_type="solid")
     ws["A1"].alignment = Alignment(horizontal="center", vertical="center")
     ws.row_dimensions[1].height = 26
 
-    headers = ["STT", "MSV", "Họ và tên", "Lớp"]
+    headers = ["STT", "MSV", "Họ và tên"]
     ws.append(headers)
-    for col_i in range(1, 5):
+    for col_i in range(1, 4):
         c = ws.cell(row=2, column=col_i)
         c.font = Font(name="Segoe UI", size=10, bold=True, color="111827")
         c.fill = PatternFill(start_color="DCE6F9", end_color="DCE6F9", fill_type="solid")
         c.alignment = Alignment(horizontal="center", vertical="center")
 
-    ws.append([1, "23BA14282", "Lê Bá Tiệp", "ICT-K23"])
-    ws.append([2, "23BA14001", "Nguyễn Văn An", "ICT-K23"])
-    ws.append([3, "23BA14002", "Trần Thị Bình", "ICT-K23"])
-    for col_l, width in zip(("A", "B", "C", "D"), (8, 18, 28, 16)):
+    ws.append([1, "23BA14282", "Lê Bá Tiệp"])
+    ws.append([2, "23BA14001", "Nguyễn Văn An"])
+    ws.append([3, "23BA14002", "Trần Thị Bình"])
+    for col_l, width in zip(("A", "B", "C"), (8, 18, 30)):
         ws.column_dimensions[col_l].width = width
 
     buf = io.BytesIO()
@@ -963,7 +1039,7 @@ def _build_roster_workbook_bytes(students: List[Dict[str, Any]]) -> bytes:
     wb = Workbook()
     ws = wb.active
     ws.title = "DanhSachSinhVien"
-    headers = ["STT", "MSV", "Họ và tên", "Lớp", "Số mẫu Face ID", "Trạng thái hồ sơ"]
+    headers = ["STT", "MSV", "Họ và tên", "Số mẫu Face ID", "Trạng thái hồ sơ"]
     ws.append(headers)
     for col_i in range(1, len(headers) + 1):
         c = ws.cell(row=1, column=col_i)
@@ -971,8 +1047,8 @@ def _build_roster_workbook_bytes(students: List[Dict[str, Any]]) -> bytes:
         c.fill = PatternFill(start_color="DCE6F9", end_color="DCE6F9", fill_type="solid")
     for idx, s in enumerate(students, start=1):
         ns = int(s.get("num_samples") or 0)
-        ws.append([idx, s["student_id"], s["full_name"], s.get("class_name") or "", ns, "Đã có Face ID" if ns > 0 else "Chưa thu thập"])
-    for col_l, width in zip(("A", "B", "C", "D", "E", "F"), (8, 18, 28, 16, 16, 18)):
+        ws.append([idx, s["student_id"], s["full_name"], ns, "Đã có Face ID" if ns > 0 else "Chưa thu thập"])
+    for col_l, width in zip(("A", "B", "C", "D", "E"), (8, 18, 30, 16, 18)):
         ws.column_dimensions[col_l].width = width
     buf = io.BytesIO()
     wb.save(buf)
@@ -1043,7 +1119,7 @@ def _resolve_or_create_student(
     if not full_name.strip():
         raise HTTPException(
             status_code=404,
-            detail="MSV chưa có trong danh sách lớp. Hãy nhập thêm Họ và tên ở ô bên dưới để thêm mới luôn!",
+            detail="MSV chưa có trong Danh sách Sinh viên. Vui lòng thêm sinh viên hoặc nhập file Excel trước!",
         )
     rt.db.upsert_student(sid, full_name.strip(), class_name.strip())
     return {"student_id": sid, "full_name": full_name.strip(), "class_name": class_name.strip()}

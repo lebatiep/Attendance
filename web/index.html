@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Hệ thống Điểm danh Khuôn mặt — USTH SmartClass Offline</title>
+  <title>Hệ thống Điểm danh Khuôn mặt — USTH Offline</title>
   <link rel="stylesheet" href="/web/styles.css" />
 </head>
 <body>
@@ -16,7 +16,7 @@
           <span class="usth-offline-dot"></span>
           <span>CHẾ ĐỘ OFFLINE TRÊN MÁY</span>
         </span>
-        <span id="top-session-label" class="usth-topbar-muted">Hệ thống Điểm danh Thị giác Máy tính USTH</span>
+        <span id="top-session-label" class="usth-topbar-muted">Hệ thống Điểm danh Thị giác Máy tính</span>
       </div>
       <div class="usth-topbar-links">
         <span id="top-clock-label" class="usth-topbar-muted">--</span>
@@ -39,10 +39,7 @@
           <polygon points="107,29 124,17 124,25 114,32 114,40 107,44" fill="#20328f" />
         </svg>
         <div class="usth-brand-divider"></div>
-        <div>
-          <h1 id="header-course-title" class="usth-brand-title">SmartClass Attendance</h1>
-          <p class="usth-brand-sub">Quản lý Điểm danh &amp; Hồ sơ Sinh trắc học</p>
-        </div>
+        <h1 id="header-course-title" class="usth-brand-title">SmartClass Attendance</h1>
       </div>
 
       <!-- Menu điều hướng 4 phân khu -->
@@ -64,47 +61,23 @@
           <span>Lịch sử &amp; Cấu hình</span>
         </button>
       </nav>
-
-      <div class="usth-header-right">
-        <div class="usth-bell-wrap" title="Số sinh viên đã có mặt hôm nay">
-          <svg width="20" height="20" viewBox="0 0 24 24" fill="#fbbd08">
-            <path d="M12 22c1.1 0 2-.9 2-2h-4c0 1.1.9 2 2 2zm6-6v-5c0-3.07-1.63-5.64-4.5-6.32V4c0-.83-.67-1.5-1.5-1.5s-1.5.67-1.5 1.5v.68C7.64 5.36 6 7.92 6 11v5l-2 2v1h16v-1l-2-2z"/>
-          </svg>
-          <span id="nav-bell-badge" class="usth-bell-badge">0</span>
-        </div>
-        <div class="usth-avatar-circle" title="Quản trị Lớp học">GV</div>
-      </div>
     </div>
   </header>
 
   <!-- KHÔNG GIAN LÀM VIỆC CHÍNH -->
   <main class="container main-content">
-    <nav class="breadcrumb" aria-label="Breadcrumb">
-      <span>Trang chủ</span>
-      <span>/</span>
-      <span>Học tập</span>
-      <span>/</span>
-      <span id="breadcrumb-current" class="breadcrumb-active">Điểm danh Hôm nay</span>
-    </nav>
 
     <!-- =================================================================== -->
     <!-- PHÂN KHU 1: ĐIỂM DANH HÔM NAY (KIOSK CAMERA & BẢNG ĐIỂM DANH)       -->
     <!-- =================================================================== -->
     <section id="section-live">
-      <div class="usth-folder-bar">
-        <div class="usth-folder-tab">
-          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M23 7l-7 5 7 5V7z"/><rect x="1" y="5" width="15" height="14" rx="2" ry="2"/></svg>
-          <span>Kiosk Điểm danh Trực tiếp</span>
-        </div>
-      </div>
-
-      <!-- 4 Thẻ chỉ số KPI chuẩn tone USTH -->
+      <!-- 3 Thẻ chỉ số KPI chuẩn tone USTH -->
       <div class="kpi-grid">
         <div class="kpi-card">
           <div>
             <p class="kpi-label">Đã có mặt (<span id="kpi-today-date" style="color:#e31e24;font-weight:700">--</span>)</p>
             <p id="kpi-present" class="kpi-value">0 / 0</p>
-            <p id="kpi-present-rate" class="kpi-sub">Tỉ lệ chuyên cần: 0%</p>
+            <p id="kpi-present-rate" class="kpi-sub">Tỉ lệ có mặt: 0%</p>
           </div>
           <div class="kpi-icon" style="background:#e7f9ed;color:#16a34a">
             <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M16 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="8.5" cy="7" r="4"/><polyline points="17 11 19 13 23 9"/></svg>
@@ -132,32 +105,15 @@
             <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M3 7V5a2 2 0 0 1 2-2h2"/><path d="M17 3h2a2 2 0 0 1 2 2v2"/><path d="M21 17v2a2 2 0 0 1-2 2h-2"/><path d="M7 21H5a2 2 0 0 1-2-2v-2"/><circle cx="12" cy="12" r="3"/></svg>
           </div>
         </div>
-
-        <div class="kpi-card">
-          <div>
-            <p class="kpi-label">Chế độ Nhận diện Kiosk</p>
-            <p id="kpi-mode" class="kpi-value" style="font-size:16px;margin-top:7px">Vẫy tay chào</p>
-            <p id="kpi-cam-status" class="kpi-sub">Camera đang hoạt động</p>
-          </div>
-          <div class="kpi-icon" style="background:#eef2fc;color:#20328f">
-            <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
-          </div>
-        </div>
       </div>
 
       <!-- Khung đôi USTH: Trái Luồng Camera Kiosk | Phải Bảng Chi tiết Điểm danh Hôm nay -->
       <div class="card split-live">
         <!-- Cột Trái: Luồng Camera trực tiếp -->
         <div class="live-camera-col">
-          <div class="section-head">
-            <div>
-              <h2 class="section-title">Màn hình Camera Kiosk</h2>
-              <p class="section-sub">Bước vào khoảng cách 40–145 cm trước màn hình và vẫy tay chào để điểm danh.</p>
-            </div>
-            <div style="display:flex;gap:8px">
-              <button id="btn-cam-toggle" type="button" class="btn btn-outline btn-sm">Tạm dừng Camera</button>
-              <button id="btn-cam-fullscreen" type="button" class="btn btn-outline btn-sm">Phóng to</button>
-            </div>
+          <div style="display:flex;justify-content:flex-end;gap:8px;margin-bottom:10px">
+            <button id="btn-cam-toggle" type="button" class="btn btn-outline btn-sm">Tạm dừng Camera</button>
+            <button id="btn-cam-fullscreen" type="button" class="btn btn-outline btn-sm">Phóng to</button>
           </div>
 
           <div id="live-video-stage" class="video-stage">
@@ -182,9 +138,6 @@
             </div>
 
             <div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center">
-              <select id="live-export-class" class="usth-input" style="height:32px;font-size:12px;font-weight:600;color:#20328f">
-                <option value="ALL">Tất cả lớp</option>
-              </select>
               <button id="btn-export-today-xlsx" type="button" class="btn btn-primary btn-sm">Xuất Excel (.xlsx)</button>
               <button id="btn-reset-today" type="button" class="btn btn-danger-outline btn-sm" title="Xóa các lượt điểm danh hôm nay để test lại">Xóa lượt hôm nay</button>
             </div>
@@ -232,25 +185,17 @@
     </section>
 
     <!-- =================================================================== -->
-    <!-- PHÂN KHU 2: THU THẬP KHUÔN MẶT (5 HƯỚNG MŨI TÊN HOẶC TẢI ẢNH)       -->
+    <!-- PHÂN KHU 2: THU THẬP KHUÔN MẶT (GÕ MSV + ẤN ENTER BẮT ĐẦU NGAY)     -->
     <!-- =================================================================== -->
     <section id="section-enroll" class="hidden">
-      <div class="usth-folder-bar">
-        <div class="usth-folder-tab">
-          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/><circle cx="12" cy="13" r="4"/></svg>
-          <span>Thu thập Dữ liệu Khuôn mặt Sinh viên</span>
-        </div>
-      </div>
-
       <div class="enroll-grid">
         <!-- Khung trái: Màn hình hướng dẫn 5 góc mặt trực tiếp -->
         <div class="card" style="padding:18px 20px">
           <div class="section-head">
-            <div>
-              <h2 class="section-title">Khung ngắm Thu thập 5 Góc mặt</h2>
-              <p id="enroll-live-hint" class="section-sub">Chọn hoặc nhập MSV ở khung bên phải rồi bấm "Bắt đầu chụp 5 góc mặt".</p>
-            </div>
-            <span id="enroll-step-pill" class="badge-muted">Chờ chọn SV</span>
+            <p id="enroll-live-hint" class="section-sub" style="margin:0;font-size:13px;font-weight:600;color:#20328f">
+              Nhập mã sinh viên bên phải và nhấn Enter để bắt đầu thu thập.
+            </p>
+            <span id="enroll-step-pill" class="badge-muted">Chờ nhập MSV</span>
           </div>
 
           <div class="video-stage">
@@ -269,53 +214,36 @@
           <!-- Nút điều khiển trong lúc đang chụp 5 góc -->
           <div id="enroll-active-controls" class="camera-toolbar hidden">
             <button id="btn-enroll-snap-now" type="button" class="btn btn-green">Chụp góc này ngay</button>
-            <button id="btn-enroll-reset" type="button" class="btn btn-outline">Chụp lại từ góc 1/5</button>
-            <button id="btn-enroll-cancel" type="button" class="btn btn-danger-outline">Hủy phiên chụp</button>
+            <button id="btn-enroll-reset" type="button" class="btn btn-outline">Chụp lại từ đầu</button>
+            <button id="btn-enroll-cancel" type="button" class="btn btn-danger-outline">Hủy</button>
           </div>
         </div>
 
-        <!-- Khung phải: Biểu mẫu chọn MSV / Thêm mới & 2 cách thu thập -->
+        <!-- Khung phải: Tối giản tuyệt đối — Nhập MSV -> Hiện Tên -> Ấn Enter bắt đầu ngay -->
         <div class="card" style="overflow:hidden">
           <div class="card-accent-top"></div>
-          <div style="padding:20px 22px">
-            <h2 class="section-title" style="color:#20328f;margin-bottom:4px">Thông tin Sinh viên Thu thập</h2>
-            <p class="section-sub" style="margin-bottom:16px">
-              Gõ <strong>MSV</strong> (tự động điền tên nếu đã nạp Excel), hoặc điền trực tiếp Họ tên để thêm sinh viên mới.
+          <div style="padding:22px 24px">
+            <h2 class="section-title" style="color:#20328f;margin-bottom:6px">Thu thập Khuôn mặt Sinh viên</h2>
+            <p class="section-sub" style="margin-bottom:18px">
+              Nhập mã sinh viên rồi nhấn <strong>Enter</strong> để bắt đầu chụp 5 góc mặt.
             </p>
 
             <div class="form-group">
-              <label for="enr-sid" class="form-label">Mã số sinh viên (<span style="color:#e31e24">MSV *</span>)</label>
-              <input id="enr-sid" list="roster-datalist" type="text" placeholder="Ví dụ: 23BA14282" class="usth-input" style="width:100%;font-weight:700;color:#20328f;text-transform:uppercase" autocomplete="off" />
-              <datalist id="roster-datalist"></datalist>
-              <div id="enr-lookup-badge" style="margin-top:6px;font-size:12px;font-weight:600;color:#16a34a"></div>
+              <label for="enr-sid" class="form-label">Mã số sinh viên (<span style="color:#e31e24">MSV</span>)</label>
+              <input id="enr-sid" type="text" class="usth-input" style="width:100%;height:44px;font-size:15px;font-weight:700;color:#20328f;text-transform:uppercase" autocomplete="off" />
             </div>
 
-            <div style="display:grid;grid-template-columns:2fr 1fr;gap:10px">
-              <div class="form-group">
-                <label for="enr-name" class="form-label">Họ và tên sinh viên</label>
-                <input id="enr-name" type="text" placeholder="Tự động điền hoặc nhập mới" class="usth-input" style="width:100%" />
-              </div>
-              <div class="form-group">
-                <label for="enr-class" class="form-label">Mã lớp</label>
-                <input id="enr-class" type="text" placeholder="VD: ICT-K23" class="usth-input" style="width:100%;font-weight:600" />
+            <div class="form-group" style="margin-top:14px;margin-bottom:18px">
+              <span class="form-label">Họ và tên sinh viên</span>
+              <div id="enr-student-display" style="min-height:44px;padding:10px 14px;border-radius:10px;background:#f1f5fc;border:1px solid #d5dfef;display:flex;align-items:center;justify-content:space-between;gap:10px">
+                <span id="enr-display-name" style="font-size:15px;font-weight:700;color:#64748b">--</span>
+                <span id="enr-display-status" class="badge-muted hidden"></span>
               </div>
             </div>
 
-            <div style="background:#f1f5fc;border:1px solid #d5dfef;border-radius:12px;padding:14px;margin-top:6px">
-              <p style="margin:0 0 8px 0;font-size:12.5px;font-weight:700;color:#20328f">Cách 1: Quay trực tiếp 5 hướng qua Webcam</p>
-              <p style="margin:0 0 11px 0;font-size:12px;color:#475569">Màn hình bên trái sẽ hiện mũi tên hướng dẫn Nhìn thẳng, Trái, Phải, Ngửa lên, Cúi xuống và tự động chụp.</p>
-              <button id="btn-start-guided-enroll" type="button" class="btn btn-primary" style="width:100%;height:40px">
-                Bắt đầu chụp 5 góc mặt từ Webcam
-              </button>
-            </div>
-
-            <div style="background:#fafcff;border:1px solid #dfe6f2;border-radius:12px;padding:14px;margin-top:12px">
-              <p style="margin:0 0 8px 0;font-size:12.5px;font-weight:700;color:#111827">Cách 2: Tải lên 1–8 ảnh chân dung có sẵn</p>
-              <input id="enr-upload-files" type="file" multiple accept="image/*" class="usth-input" style="width:100%;padding-top:6px;margin-bottom:10px" />
-              <button id="btn-upload-enroll" type="button" class="btn btn-outline" style="width:100%;height:38px">
-                Trích xuất Face ID từ Ảnh tải lên
-              </button>
-            </div>
+            <button id="btn-start-guided-enroll" type="button" class="btn btn-primary" style="width:100%;height:44px;font-size:13.5px">
+              Bắt đầu thu thập (Enter)
+            </button>
           </div>
         </div>
       </div>
@@ -325,20 +253,13 @@
     <!-- PHÂN KHU 3: DANH SÁCH SINH VIÊN & NHẬP/XUẤT HÀNG LOẠT               -->
     <!-- =================================================================== -->
     <section id="section-roster" class="hidden">
-      <div class="usth-folder-bar">
-        <div class="usth-folder-tab">
-          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
-          <span>Quản lý Hồ sơ Lớp học &amp; Face ID</span>
-        </div>
-      </div>
-
       <div class="card" style="padding:20px 22px">
         <div class="section-head">
           <div>
             <h2 class="section-title" style="font-size:17px">
-              Danh sách hồ sơ sinh viên: <span style="color:#e31e24" id="roster-count-label">0 SV</span>
+              Danh sách sinh viên: <span style="color:#e31e24" id="roster-count-label">0 SV</span>
             </h2>
-            <p class="section-sub">Nhập danh sách lớp từ Excel, ảnh thẻ hoặc gói ZIP; tìm kiếm không dấu, chỉnh sửa và đóng gói dữ liệu offline.</p>
+            <p class="section-sub">Nhập danh sách từ Excel, ảnh chân dung hoặc gói ZIP; tìm kiếm, chỉnh sửa và sao lưu dữ liệu offline.</p>
           </div>
 
           <div style="display:flex;flex-wrap:wrap;gap:8px">
@@ -349,34 +270,30 @@
           </div>
         </div>
 
-        <!-- Thanh Bộ lọc & Tìm kiếm nhanh kiểu ERP USTH -->
+        <!-- Thanh Bộ lọc & Tìm kiếm nhanh -->
         <div class="filter-bar">
           <span style="font-size:12px;font-weight:700;color:#1e293b">Bộ lọc:</span>
-          <select id="filter-class" class="usth-input" style="min-width:155px;font-weight:600">
-            <option value="ALL">Lớp: Tất cả</option>
-          </select>
-          <select id="filter-status" class="usth-input" style="min-width:165px">
+          <select id="filter-status" class="usth-input" style="min-width:175px">
             <option value="ALL">Hồ sơ: Tất cả</option>
             <option value="HAS_FACE">Đã có Face ID</option>
             <option value="NO_FACE">Chưa thu thập ảnh</option>
             <option value="PRESENT">Đã có mặt hôm nay</option>
             <option value="ABSENT">Vắng hôm nay</option>
           </select>
-          <input id="quick-mssv" type="text" placeholder="Tìm nhanh MSV..." class="usth-input" style="width:180px;font-weight:700;color:#20328f;text-transform:uppercase" />
-          <input id="search-name" type="text" placeholder="Tìm theo họ tên (có dấu / không dấu)..." class="usth-input" style="flex:1;min-width:210px" />
+          <input id="quick-mssv" type="text" placeholder="Tìm nhanh MSV..." class="usth-input" style="width:185px;font-weight:700;color:#20328f;text-transform:uppercase" />
+          <input id="search-name" type="text" placeholder="Tìm theo họ tên..." class="usth-input" style="flex:1;min-width:210px" />
           <span id="selection-summary" style="font-size:12px;color:#64748b;margin-left:auto">Hiển thị toàn bộ</span>
         </div>
 
-        <!-- Thanh Thêm / Cập nhật nhanh 1 sinh viên -->
+        <!-- Thanh Thêm / Cập nhật nhanh 1 sinh viên (không có cột Lớp) -->
         <div class="quick-add-bar">
           <span style="font-size:12px;font-weight:700;color:#20328f">Thêm / Sửa nhanh:</span>
-          <input id="add-sid" type="text" placeholder="Mã SV (VD: 23BA14282)" class="usth-input" style="width:175px;font-weight:700;text-transform:uppercase" />
-          <input id="add-name" type="text" placeholder="Họ và tên sinh viên" class="usth-input" style="flex:1;min-width:190px" />
-          <input id="add-class" type="text" placeholder="Mã lớp (VD: ICT-K23)" class="usth-input" style="width:150px;font-weight:600" />
+          <input id="add-sid" type="text" placeholder="Mã sinh viên" class="usth-input" style="width:185px;font-weight:700;text-transform:uppercase" />
+          <input id="add-name" type="text" placeholder="Họ và tên sinh viên" class="usth-input" style="flex:1;min-width:220px" />
           <button id="btn-quick-save-student" type="button" class="btn btn-primary" style="height:38px">Lưu sinh viên</button>
         </div>
 
-        <!-- Bảng Danh sách Sinh viên chuẩn USTH ERP -->
+        <!-- Bảng Danh sách Sinh viên (Bỏ cột Lớp) -->
         <div class="usth-table-wrap">
           <div class="table-scroll-lg">
             <table class="usth-table">
@@ -387,7 +304,6 @@
                   <th style="width:68px">Ảnh gốc</th>
                   <th>Mã sinh viên</th>
                   <th>Họ và tên</th>
-                  <th>Lớp</th>
                   <th style="text-align:center">Hồ sơ Face ID</th>
                   <th style="text-align:center">Điểm danh hôm nay</th>
                   <th style="text-align:center">Thao tác</th>
@@ -404,13 +320,6 @@
     <!-- PHÂN KHU 4: LỊCH SỬ ĐIỂM DANH THEO NGÀY & CẤU HÌNH HỆ THỐNG CV      -->
     <!-- =================================================================== -->
     <section id="section-history" class="hidden">
-      <div class="usth-folder-bar">
-        <div class="usth-folder-tab">
-          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>
-          <span>Tra cứu Lịch sử Điểm danh &amp; Tham số Thị giác Máy tính</span>
-        </div>
-      </div>
-
       <div class="settings-grid">
         <!-- Cột trái: Lịch sử điểm danh theo ngày -->
         <div class="card" style="padding:20px 22px">
@@ -435,7 +344,6 @@
                   <tr>
                     <th>Ảnh</th>
                     <th>Sinh viên</th>
-                    <th>Lớp</th>
                     <th>Phương thức</th>
                     <th style="text-align:right">Thời gian</th>
                   </tr>
@@ -454,7 +362,7 @@
             <p class="section-sub" style="margin-bottom:16px">Tinh chỉnh nguồn Camera, ngưỡng nhận diện SFace và cự ly Pinhole.</p>
 
             <div class="form-group">
-              <label for="cfg-session-name" class="form-label">Tên Lớp / Học phần hiển thị</label>
+              <label for="cfg-session-name" class="form-label">Tên Học phần hiển thị</label>
               <input id="cfg-session-name" type="text" class="usth-input" style="width:100%" />
             </div>
 
@@ -520,12 +428,12 @@
     </section>
   </main>
 
-  <!-- FOOTER CHUẨN TRƯỜNG ĐẠI HỌC KHOA HỌC VÀ CÔNG NGHỆ HÀ NỘI (USTH) -->
+  <!-- FOOTER GỌN GÀNG CHUẨN USTH -->
   <footer class="usth-footer">
     <div class="container">
       <div class="footer-grid">
         <div>
-          <div style="display:flex;align-items:center;gap:14px;margin-bottom:12px">
+          <div style="display:flex;align-items:center;gap:14px;margin-bottom:10px">
             <svg style="height:44px;width:auto" viewBox="0 0 136 50" fill="none" xmlns="http://www.w3.org/2000/svg">
               <text x="2" y="43" font-family="'Segoe UI', Arial, sans-serif" font-weight="800" font-size="33" letter-spacing="-0.6" fill="#20328f">USTH</text>
               <polygon points="90,8 104,18 104,26 90,16" fill="#e31e24" />
@@ -540,23 +448,6 @@
           </div>
           <p style="margin:4px 0;font-size:12px;color:#475569">Tòa nhà A21, Viện Hàn lâm Khoa học và Công nghệ Việt Nam, 18 Hoàng Quốc Việt, Cầu Giấy, Hà Nội</p>
           <p style="margin:4px 0;font-size:12px;color:#475569">Email: officeusth@usth.edu.vn &bull; Điện thoại: +84-24 37 91 69 60</p>
-        </div>
-
-        <div>
-          <h3 class="usth-footer-heading">Phân khu nhanh</h3>
-          <div style="display:flex;flex-direction:column;gap:7px;font-size:12.5px;color:#334155;font-weight:500">
-            <a href="#" data-jump="live">Kiosk Điểm danh Hôm nay</a>
-            <a href="#" data-jump="enroll">Thu thập Khuôn mặt 5 hướng</a>
-            <a href="#" data-jump="roster">Quản lý Danh sách Sinh viên</a>
-          </div>
-        </div>
-
-        <div>
-          <h3 class="usth-footer-heading">Công nghệ Offline</h3>
-          <p style="margin:0;font-size:12px;color:#475569;line-height:1.55">
-            YuNet CNN &bull; Time-Adaptive SORT &bull; YCbCr Optical Flow Anti-Spoofing &bull; SFace 128-D / FLANN KD-Tree.<br/>
-            Vận hành cục bộ 100% không cần kết nối mạng.
-          </p>
         </div>
       </div>
     </div>
@@ -582,7 +473,7 @@
             <strong style="color:#20328f">Hỗ trợ 3 loại dữ liệu trong cùng một lần tải:</strong>
             <a href="/api/template_xlsx" style="color:#e31e24;font-weight:700;text-decoration:underline">Tải file Excel mẫu (.xlsx)</a>
           </div>
-          <div>1. <strong>Danh sách lớp (.xlsx):</strong> Có cột <code>MSV</code>, <code>Họ và tên</code>, <code>Lớp</code>.</div>
+          <div>1. <strong>Danh sách lớp (.xlsx):</strong> Có cột <code>MSV</code> và <code>Họ và tên</code>.</div>
           <div>2. <strong>Ảnh chân dung (.jpg/.png):</strong> Đặt tên <code>MSV.jpg</code> hoặc <code>MSV_Họ tên.jpg</code>.</div>
           <div>3. <strong>Tệp nén (.zip):</strong> Chứa thư mục ảnh của lớp hoặc Gói dữ liệu đã xuất.</div>
         </div>
@@ -592,17 +483,6 @@
           <div id="bulk-files-info" style="font-size:12px;color:#64748b">Chấp nhận .xlsx, .zip, .jpg, .png, .webp (chọn nhiều tệp cùng lúc)</div>
           <input id="bulk-files-input" type="file" multiple accept=".xlsx,.zip,.jpg,.jpeg,.png,.webp,.bmp" class="hidden" />
         </label>
-
-        <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px;align-items:end;margin-bottom:14px">
-          <div>
-            <label for="bulk-default-class" class="form-label">Mã lớp mặc định (nếu thiếu)</label>
-            <input id="bulk-default-class" type="text" value="CV-2026" class="usth-input" style="width:100%;font-weight:700" />
-          </div>
-          <label style="display:flex;align-items:center;gap:8px;font-size:12.5px;padding-bottom:8px;cursor:pointer">
-            <input id="bulk-force-class" type="checkbox" />
-            <span>Gán tất cả theo mã lớp này</span>
-          </label>
-        </div>
 
         <div id="bulk-result-box" class="hidden" style="border-radius:10px;padding:10px 12px;font-size:12.5px;margin-bottom:12px"></div>
 
