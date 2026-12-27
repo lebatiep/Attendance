@@ -1,0 +1,33 @@
+# Python & Virtual Environments
+.venv/
+venv/
+ENV/
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+*.egg-info/
+dist/
+build/
+
+# OS & IDE
+.vscode/
+.idea/
+Thumbs.db
+.DS_Store
+
+# Runtime Databases & Personal Student Data (kept local during data collection)
+data/attendance.db
+data/attendance.db-journal
+data/attendance.db-wal
+data/attendance.db-shm
+data/enrolled_faces/*
+!data/enrolled_faces/.gitkeep
+!data/enrolled_faces/README.md
+data/snapshots/*
+!data/snapshots/.gitkeep
+data/exports/*
+!data/exports/.gitkeep
+data/test_videos/*.mp4
+data/test_videos/*.avi
+!data/test_videos/.gitkeep

@@ -1,0 +1,80 @@
+# ==============================================================================
+# CẤU HÌNH HỆ THỐNG ĐIỂM DANH TƯƠNG TÁC "BƯỚC TỚI & CHÀO CAMERA"
+# Tối ưu cho Laptop MSI Gaming GF63 Thin (Webcam 720p @ 15-30 FPS, HDMI 1280x720)
+# ==============================================================================
+
+app:
+  title: "CV Attendance Kiosk - Greeting & Liveness Check-in"
+  canvas_width: 1280
+  canvas_height: 720
+  video_panel_width: 860       # Khung camera bên trái (860x720), Dashboard bên phải (420x720)
+  session_name: "Lop Computer Vision - TS. Nguyen Duc Dung"
+  sound_enabled: true
+  save_snapshots: true
+
+camera:
+  source: 0                    # 0 = Webcam laptop mặc định; hoặc đường dẫn .mp4 / rtsp://
+  width: 1280
+  height: 720
+  target_fps: 30
+  flip_horizontal: true        # Lật gương tự nhiên khi đứng chào trước màn hình laptop
+
+preprocessing:
+  enable_clahe: true           # Cân bằng sáng cục bộ trên kênh Y (không gian YCbCr)
+  clahe_clip_limit: 2.0
+  clahe_grid_size: 8
+  enable_bg_wakeup: true       # Background Subtraction (MOG2) tiết kiệm CPU khi phòng trống
+  bg_motion_ratio_thresh: 0.008
+  bg_sleep_after_sec: 5.0
+
+detection:
+  backend: "auto"              # "auto" (tự chọn CUDA trên MSI GF63 -> OpenCL -> CPU), hoặc "cpu"
+  detector_type: "yunet"       # "yunet" (chính) hoặc "haar" (baseline so sánh)
+  max_dim: 480                 # Kích thước cạnh lớn nhất đưa vào Detector (480 cho Kiosk 60+ FPS; 960 cho CCTV góc rộng)
+  score_threshold: 0.75
+  nms_threshold: 0.35
+  top_k: 50
+
+geometry_pinhole:
+  avg_face_width_cm: 15.0      # Bề rộng khuôn mặt thực trung bình (cm)
+  focal_length_px: 640.0       # Tiêu cự hiệu dụng webcam 720p (chuẩn hóa ở chiều ngang 860-1280px)
+  min_checkin_dist_cm: 40.0    # Khoảng cách gần nhất hợp lệ (cm)
+  max_checkin_dist_cm: 145.0   # Khoảng cách xa nhất kích hoạt vùng chào (cm)
+
+quality:
+  min_laplacian_var: 32.0      # Ngưỡng loại bỏ ảnh nhòe chuyển động (Motion Blur)
+  max_yaw_asymmetry: 0.34      # Độ lệch ngang tối đa từ 5 điểm Facial Landmarks
+  top_k_frames: 3              # Gom Top-3 frames sắc nét & chính diện nhất cho mỗi Track
+
+tracking:
+  max_age_sec: 0.75            # Giữ track tối đa 0.75s khi bị che khuất tạm thời (thích ứng mọi FPS)
+  min_hits: 2                  # Số lần khớp liên tiếp để xác nhận Track thật
+  iou_threshold: 0.25          # Ngưỡng IoU cho thuật toán Hungarian
+
+greeting:
+  default_mode: "HAND_WAVE"    # "HAND_WAVE" (Vẫy tay chào + Chống giả mạo) hoặc "DIRECT_GAZE" (Nhìn thẳng nhanh)
+  # --- Tham số Chế độ 1: Vẫy tay chào (YCbCr Skin Segmentation + Optical Flow) ---
+  window_duration_sec: 1.35    # Cửa sổ thời gian theo dõi dao động vẫy tay (thích ứng 15-30 FPS)
+  skin_cb_min: 77
+  skin_cb_max: 127
+  skin_cr_min: 133
+  skin_cr_max: 173
+  min_skin_area_ratio: 0.08    # Tỉ lệ diện tích vùng da bàn tay tối thiểu so với diện tích hộp mặt
+  wave_speed_thresh: 1.65      # Vận tốc ngang Optical Flow tối thiểu (px/frame trên ROI thu nhỏ)
+  min_direction_flips: 2       # Số lần đảo chiều trái <-> phải tối thiểu để xác nhận vẫy tay
+  # --- Ràng buộc Chống giả mạo (Anti-Spoofing: Chặn lắc ảnh điện thoại) ---
+  anti_spoof_ratio: 2.2        # Dao động tay RMS(u_hand) phải >= 2.2 * RMS(u_face)
+  max_rigid_face_motion: 3.2   # Nếu cả mặt cũng lắc mạnh cùng pha với tay -> Cảnh báo Spoofing!
+  # --- Tham số Chế độ 2: Nhìn thẳng nhanh (Cổng công nghiệp / Giờ cao điểm) ---
+  gaze_hold_sec: 0.55          # Thời gian nhìn thẳng ổn định để chốt điểm danh nhanh
+
+recognition:
+  cosine_threshold: 0.38       # Ngưỡng quyết định θ cho SFace 128-D (tối ưu từ đường cong ROC)
+  matcher_type: "auto"         # "auto" (<200 vector dùng Brute-Force, >=200 tự bật FLANN KD-Tree), "brute_force", "flann"
+  flann_trees: 4
+  flann_checks: 32
+  cooldown_seconds: 300        # Khóa ghi trùng 5 phút (300s) sau khi sinh viên đã điểm danh thành công
+
+enrollment:
+  samples_per_student: 5       # 5 mẫu góc mặt chuẩn khi thu thập dữ liệu lớp vào ngày mai
+  auto_capture_interval_sec: 0.65
