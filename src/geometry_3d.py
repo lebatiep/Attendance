@@ -33,9 +33,10 @@ class PoseEstimate:
     yaw_asymmetry: float      # 0.0 = nhìn chính diện hoàn toàn; >0.34 = quay ngang mạnh
     yaw_direction: str        # "FRONTAL", "LEFT", "RIGHT"
     roll_deg: float           # Góc nghiêng đầu theo trục Z (độ)
-    pitch_ratio: float        # Tỉ lệ khoảng cách dọc mắt-mũi / mắt-miệng (~0.45-0.58 là chuẩn)
+    pitch_ratio: float        # Tỉ lệ dọc mắt->mũi / mắt->miệng (~0.49 là thẳng, nhỏ = ngửa lên, lớn = cúi xuống)
     is_frontal: bool
     frontal_score: float      # Điểm chính diện chuẩn hóa [0.0, 1.0]
+    signed_yaw: float = 0.0   # < 0: quay sang trái ảnh (gương), > 0: quay sang phải ảnh (gương)
 
 
 @dataclass
@@ -122,12 +123,12 @@ def estimate_head_pose_5pts(
     else:
         yaw_dir = "LEFT"
 
-    # Tỉ lệ Pitch (ngước / cúi)
+    # Tỉ lệ Pitch (ngửa lên / cúi xuống) chiếu dọc theo trục đối xứng mắt -> miệng
     eye_mid = 0.5 * (eye_l + eye_r)
     mouth_mid = 0.5 * (mouth_l + mouth_r)
-    eye_to_mouth = max(1.0, float(np.linalg.norm(mouth_mid - eye_mid)))
-    eye_to_nose = float(np.linalg.norm(nose - eye_mid))
-    pitch_ratio = eye_to_nose / eye_to_mouth
+    v_axis = mouth_mid - eye_mid
+    v_len_sq = max(1.0, float(np.dot(v_axis, v_axis)))
+    pitch_ratio = float(np.dot(nose - eye_mid, v_axis) / v_len_sq)
 
     is_frontal = (yaw_asym <= max_yaw_asymmetry) and (abs(roll_deg) <= 28.0) and (0.28 <= pitch_ratio <= 0.75)
 
@@ -142,6 +143,7 @@ def estimate_head_pose_5pts(
         pitch_ratio=pitch_ratio,
         is_frontal=is_frontal,
         frontal_score=frontal_score,
+        signed_yaw=signed_yaw,
     )
 
 

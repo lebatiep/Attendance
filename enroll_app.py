@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import sys
 import time
 from pathlib import Path
@@ -40,30 +41,124 @@ from src.recognizer import FaceRecognizerEngine
 from src.roster import import_roster
 from src.ui_renderer import _get_font
 
-# 5 bước thu thập góc mặt đa dạng giúp nhận diện cực kỳ bền vững khi nghiêng đầu / đổi khoảng cách
-POSE_STEPS: List[Tuple[str, str]] = [
-    ("frontal_1", "Mẫu 1/5: Nhìn THẲNG chính diện vào camera"),
-    ("left_15", "Mẫu 2/5: Hơi xoay nhẹ mặt sang TRÁI (~10-20°)"),
-    ("right_15", "Mẫu 3/5: Hơi xoay nhẹ mặt sang PHẢI (~10-20°)"),
-    ("expression", "Mẫu 4/5: Nhìn thẳng - Cười tự nhiên (hoặc đeo/tháo kính)"),
-    ("frontal_far", "Mẫu 5/5: Nhìn thẳng ở khoảng cách chào (~75-100 cm)"),
+# 5 bước thu thập góc mặt đa chiều (Thẳng - Quay trái - Quay phải - Ngửa lên - Cúi xuống)
+POSE_STEPS: List[Tuple[str, str, str]] = [
+    ("frontal", "Mẫu 1/5: Nhìn THẲNG chính diện vào camera", "1. Nhìn thẳng"),
+    ("left_15", "Mẫu 2/5: Quay nhẹ mặt sang TRÁI theo mũi tên (~15°)", "2. Quay trái"),
+    ("right_15", "Mẫu 3/5: Quay nhẹ mặt sang PHẢI theo mũi tên (~15°)", "3. Quay phải"),
+    ("pitch_up", "Mẫu 4/5: Hơi NGỬA nhẹ mặt LÊN theo mũi tên (~10-15°)", "4. Ngửa lên"),
+    ("pitch_down", "Mẫu 5/5: Hơi CÚI nhẹ mặt XUỐNG theo mũi tên (~10-15°)", "5. Cúi xuống"),
 ]
 
 
-def _check_pose_match(step_tag: str, pose: PoseEstimate) -> bool:
-    if abs(pose.roll_deg) > 28.0:
-        return False
-    if step_tag in ("frontal_1", "expression", "frontal_far"):
-        return pose.yaw_asymmetry <= 0.22
+def _evaluate_pose_step(
+    step_tag: str,
+    pose: PoseEstimate,
+    base_yaw: float = 0.0,
+    base_pitch: float = 0.495,
+) -> Tuple[bool, str]:
+    """Kiểm tra góc mặt hiện tại có khớp bước hướng dẫn không và trả về lời nhắc cụ thể."""
+    if abs(pose.roll_deg) > 26.0:
+        return False, "Đầu đang nghiêng sang vai - Hãy giữ thẳng cổ rồi xoay theo mũi tên"
+
+    dyaw = pose.signed_yaw - base_yaw
+    dpitch = pose.pitch_ratio - base_pitch
+
+    if step_tag == "frontal":
+        if pose.yaw_asymmetry > 0.18:
+            side = "TRÁI" if pose.signed_yaw > 0 else "PHẢI"
+            return False, f"Mặt đang hơi lệch — Hãy quay nhẹ sang {side} để nhìn chính diện"
+        if pose.pitch_ratio < 0.37:
+            return False, "Đang hơi ngửa mặt — Hãy hạ nhẹ cằm xuống nhìn thẳng camera"
+        if pose.pitch_ratio > 0.62:
+            return False, "Đang hơi cúi mặt — Hãy nâng nhẹ cằm lên nhìn thẳng camera"
+        return True, "Góc chính diện ĐẠT CHUẨN! Giữ yên để chụp..."
+
     if step_tag == "left_15":
-        return (pose.yaw_direction == "LEFT" and 0.07 <= pose.yaw_asymmetry <= 0.48) or (
-            0.09 <= pose.yaw_asymmetry <= 0.45
-        )
+        if dyaw > 0.08:
+            return False, "Đang quay ngược sang PHẢI — Hãy quay sang TRÁI theo mũi tên!"
+        if dyaw > -0.10:
+            return False, "Hãy từ từ quay mặt sang TRÁI thêm một chút theo mũi tên"
+        if dyaw < -0.58:
+            return False, "Quay trái hơi nhiều — Hãy trả nhẹ mặt lại một chút"
+        return True, "Góc quay TRÁI đạt chuẩn! Giữ yên để chụp..."
+
     if step_tag == "right_15":
-        return (pose.yaw_direction == "RIGHT" and 0.07 <= pose.yaw_asymmetry <= 0.48) or (
-            0.09 <= pose.yaw_asymmetry <= 0.45
-        )
-    return True
+        if dyaw < -0.08:
+            return False, "Đang quay ngược sang TRÁI — Hãy quay sang PHẢI theo mũi tên!"
+        if dyaw < 0.10:
+            return False, "Hãy từ từ quay mặt sang PHẢI thêm một chút theo mũi tên"
+        if dyaw > 0.58:
+            return False, "Quay phải hơi nhiều — Hãy trả nhẹ mặt lại một chút"
+        return True, "Góc quay PHẢI đạt chuẩn! Giữ yên để chụp..."
+
+    if step_tag == "pitch_up":
+        if pose.yaw_asymmetry > 0.28:
+            return False, "Hãy hướng mặt về chính diện rồi hơi NGỬA nhẹ cằm LÊN"
+        if dpitch > 0.04:
+            return False, "Đang hơi cúi xuống — Hãy NGỬA nhẹ mặt LÊN theo mũi tên!"
+        if dpitch > -0.042:
+            return False, "Hãy hơi NGỬA nhẹ cằm LÊN thêm một chút theo mũi tên"
+        return True, "Góc NGỬA LÊN đạt chuẩn! Giữ yên để chụp..."
+
+    if step_tag == "pitch_down":
+        if pose.yaw_asymmetry > 0.28:
+            return False, "Hãy hướng mặt về chính diện rồi hơi CÚI nhẹ đầu XUỐNG"
+        if dpitch < -0.04:
+            return False, "Đang hơi ngửa lên — Hãy CÚI nhẹ mặt XUỐNG theo mũi tên!"
+        if dpitch < 0.042:
+            return False, "Hãy hơi CÚI nhẹ mặt XUỐNG thêm một chút theo mũi tên"
+        return True, "Góc CÚI XUỐNG đạt chuẩn! Giữ yên để chụp..."
+
+    return True, "Góc mặt ĐẠT CHUẨN!"
+
+
+def _draw_minimal_face_box(
+    canvas: np.ndarray,
+    rect: Tuple[int, int, int, int],
+    color: Tuple[int, int, int],
+) -> None:
+    """Chỉ vẽ 4 góc mảnh tối giản quanh khuôn mặt (không vẽ khung kín hay chấm landmark)."""
+    x1, y1, x2, y2 = rect
+    arm = max(14, min(26, int(0.16 * min(x2 - x1, y2 - y1))))
+    for px, py, sx, sy in ((x1, y1, 1, 1), (x2, y1, -1, 1), (x1, y2, 1, -1), (x2, y2, -1, -1)):
+        cv2.line(canvas, (px, py), (px + sx * arm, py), color, 2, cv2.LINE_AA)
+        cv2.line(canvas, (px, py), (px, py + sy * arm), color, 2, cv2.LINE_AA)
+
+
+def _draw_pose_guide_overlay(
+    canvas: np.ndarray,
+    step_tag: str,
+    face_rect: Optional[Tuple[int, int, int, int]],
+    hint_ok: bool,
+) -> None:
+    """Vẽ 1 mũi tên nét mảnh đơn giản chỉ hướng ngay cạnh khung mặt."""
+    if step_tag == "frontal":
+        return
+
+    col = (90, 230, 115) if hint_ok else (235, 235, 235)
+    if face_rect is not None:
+        x1, y1, x2, y2 = face_rect
+    else:
+        x1, y1, x2, y2 = 540, 220, 740, 450
+
+    fcx = (x1 + x2) // 2
+    fcy = (y1 + y2) // 2
+    gap = 22
+    length = 56
+
+    if step_tag == "left_15":
+        sx = max(90, x1 - gap)
+        cv2.arrowedLine(canvas, (sx, fcy), (sx - length, fcy), col, 3, cv2.LINE_AA, tipLength=0.28)
+    elif step_tag == "right_15":
+        sx = min(1190, x2 + gap)
+        cv2.arrowedLine(canvas, (sx, fcy), (sx + length, fcy), col, 3, cv2.LINE_AA, tipLength=0.28)
+    elif step_tag == "pitch_up":
+        sy = max(160, y1 - gap)
+        cv2.arrowedLine(canvas, (fcx, sy), (fcx, sy - length), col, 3, cv2.LINE_AA, tipLength=0.28)
+    elif step_tag == "pitch_down":
+        sy = min(510, y2 + gap)
+        cv2.arrowedLine(canvas, (fcx, sy), (fcx, sy + length), col, 3, cv2.LINE_AA, tipLength=0.28)
 
 
 def _render_enroll_hud(
@@ -73,6 +168,7 @@ def _render_enroll_hud(
     class_name: str,
     step_idx: int,
     total_steps: int,
+    step_tag: str,
     instruction: str,
     status_hint: str,
     hint_ok: bool,
@@ -85,58 +181,56 @@ def _render_enroll_hud(
     sx, sy = 1280.0 / sw, 720.0 / sh
 
     ov = canvas.copy()
-    cv2.rectangle(ov, (0, 0), (1280, 92), (20, 22, 26), -1)
+    cv2.rectangle(ov, (0, 0), (1280, 88), (20, 22, 26), -1)
     cv2.rectangle(ov, (0, 580), (1280, 720), (20, 22, 26), -1)
     cv2.addWeighted(ov, 0.78, canvas, 0.22, 0, canvas)
 
+    face_rect: Optional[Tuple[int, int, int, int]] = None
     if det is not None:
         x1, y1, x2, y2 = [int(v * s) for v, s in zip(det.bbox, (sx, sy, sx, sy))]
-        col = (80, 230, 100) if hint_ok else (50, 190, 250)
-        cv2.rectangle(canvas, (x1, y1), (x2, y2), col, 2, cv2.LINE_AA)
-        for pt in det.landmarks:
-            cv2.circle(canvas, (int(pt[0] * sx), int(pt[1] * sy)), 4, (80, 245, 255), -1)
+        face_rect = (x1, y1, x2, y2)
+        col = (90, 230, 115) if hint_ok else (225, 225, 225)
+        _draw_minimal_face_box(canvas, face_rect, col)
 
-    # Vẽ các ô ảnh mẫu 112x112 đã chụp được ở góc dưới
+    if step_idx < total_steps:
+        _draw_pose_guide_overlay(canvas, step_tag, face_rect, hint_ok)
+
+    # 5 ô ảnh mẫu nhỏ gọn ở góc dưới bên trái
     for i in range(total_steps):
-        tx = 34 + i * 116
-        ty = 598
+        tx = 28 + i * 112
+        ty = 590
         if i < len(captured_thumbs):
-            th = cv2.resize(captured_thumbs[i], (96, 96))
-            canvas[ty : ty + 96, tx : tx + 96] = th
-            cv2.rectangle(canvas, (tx, ty), (tx + 96, ty + 96), (80, 235, 110), 2)
+            th = cv2.resize(captured_thumbs[i], (84, 84))
+            canvas[ty : ty + 84, tx : tx + 84] = th
+            cv2.rectangle(canvas, (tx, ty), (tx + 84, ty + 84), (90, 230, 115), 2)
+        elif i == step_idx:
+            cv2.rectangle(canvas, (tx, ty), (tx + 84, ty + 84), (225, 225, 225), 2)
         else:
-            cv2.rectangle(canvas, (tx, ty), (tx + 96, ty + 96), (95, 95, 95), 1)
+            cv2.rectangle(canvas, (tx, ty), (tx + 84, ty + 84), (85, 90, 98), 1)
 
     pil_img = Image.fromarray(cv2.cvtColor(canvas, cv2.COLOR_BGR2RGB))
     draw = ImageDraw.Draw(pil_img)
 
     draw.text(
-        (28, 14),
-        f"THU THẬP DỮ LIỆU KHUÔN MẶT  |  {full_name}  (MSSV: {student_id} - Lớp: {class_name or 'N/A'})",
-        font=_get_font(20, True),
-        fill=(110, 220, 255),
+        (28, 12),
+        f"THU THẬP KHUÔN MẶT  |  {full_name}  (MSV: {student_id} - Lớp: {class_name or 'N/A'})",
+        font=_get_font(19, True),
+        fill=(140, 220, 255),
     )
     draw.text(
-        (28, 50),
-        f"👉 {instruction}   [Tiến độ: {step_idx}/{total_steps}]",
-        font=_get_font(19, True),
-        fill=(255, 240, 130),
+        (28, 46),
+        f"{instruction}   [{step_idx}/{total_steps}]",
+        font=_get_font(18, True),
+        fill=(110, 245, 135) if step_idx >= total_steps else (245, 245, 245),
     )
 
-    hint_rgb = (110, 245, 130) if hint_ok else (255, 185, 95)
-    dist_txt = f"Khoảng cách: {dist_cm:.0f} cm  |  " if det is not None else ""
-    draw.text(
-        (640, 610),
-        f"{dist_txt}{status_hint}",
-        font=_get_font(17, True),
-        fill=hint_rgb,
-    )
-    draw.text(
-        (640, 652),
-        "Tự động chụp khi đạt góc mặt chuẩn  |  [SPACE] Chụp ngay  |  [R] Chụp lại từ đầu  |  [ESC] Hủy",
-        font=_get_font(14, False),
-        fill=(210, 215, 220),
-    )
+    for i, (_, _, short_lbl) in enumerate(POSE_STEPS[:total_steps]):
+        tx = 28 + i * 112
+        done_i = i < len(captured_thumbs)
+        active_i = i == step_idx
+        lbl_col = (110, 240, 130) if done_i else ((240, 240, 240) if active_i else (140, 145, 155))
+        draw.text((tx, 680), short_lbl, font=_get_font(13, active_i), fill=lbl_col)
+
     return cv2.cvtColor(np.asarray(pil_img), cv2.COLOR_RGB2BGR)
 
 
@@ -219,6 +313,9 @@ def capture_one_student_interactive(
     thumbs: List[np.ndarray] = []
     last_snap_ts = time.perf_counter()
     hold_ready_sec = 0.0
+    hold_target_sec = 0.25
+    base_yaw = 0.0
+    base_pitch = 0.495
 
     while len(collected) < len(POSE_STEPS):
         ok, raw_frame, dt, _ = cam.read()
@@ -230,17 +327,18 @@ def capture_one_student_interactive(
         primary = dets[0] if dets else None
 
         step_idx = len(collected)
-        step_tag, step_instruction = POSE_STEPS[step_idx]
+        step_tag, step_instruction, _ = POSE_STEPS[step_idx]
 
         hint_ok = False
-        hint_msg = "Chưa thấy khuôn mặt - Hãy ngồi vào giữa khung hình"
+        hint_msg = "Chưa thấy khuôn mặt - Hãy ngồi vào khung oval giữa màn hình"
         dist_cm = 0.0
         aligned_curr: Optional[np.ndarray] = None
+        curr_pose: Optional[PoseEstimate] = None
 
         if primary is not None:
             fw = primary.width
             dist_cm = estimate_distance_pinhole_cm(fw, proc.shape[1], focal_px, face_w_cm)
-            pose = estimate_head_pose_5pts(primary.landmarks, max_yaw_asymmetry=0.50)
+            curr_pose = estimate_head_pose_5pts(primary.landmarks, max_yaw_asymmetry=0.50)
             aligned_curr = align_face_5pts(proc, primary.landmarks)
             lap_var, _ = compute_sharpness_metrics(aligned_curr)
 
@@ -253,13 +351,17 @@ def capture_one_student_interactive(
             elif lap_var < min_lap:
                 hint_msg = f"Ảnh đang hơi rung/nhòe (Độ nét={lap_var:.0f}) - Giữ yên đầu 0.3s..."
                 hold_ready_sec = 0.0
-            elif not _check_pose_match(step_tag, pose):
-                hint_msg = "Hãy điều chỉnh góc mặt theo hướng dẫn màu vàng ở trên"
-                hold_ready_sec = 0.0
             else:
-                hint_ok = True
-                hold_ready_sec += dt
-                hint_msg = "Góc mặt & độ nét ĐẠT CHUẨN! Đang tự động chụp..."
+                pose_matched, pose_feedback = _evaluate_pose_step(
+                    step_tag, curr_pose, base_yaw=base_yaw, base_pitch=base_pitch
+                )
+                if not pose_matched:
+                    hint_msg = pose_feedback
+                    hold_ready_sec = 0.0
+                else:
+                    hint_ok = True
+                    hold_ready_sec += dt
+                    hint_msg = pose_feedback
 
         now = time.perf_counter()
         hud = _render_enroll_hud(
@@ -269,6 +371,7 @@ def capture_one_student_interactive(
             class_name,
             len(collected),
             len(POSE_STEPS),
+            step_tag,
             step_instruction,
             hint_msg,
             hint_ok,
@@ -286,13 +389,15 @@ def capture_one_student_interactive(
             collected.clear()
             thumbs.clear()
             hold_ready_sec = 0.0
+            base_yaw = 0.0
+            base_pitch = 0.495
             print("[Enroll] Đã xóa mẫu tạm, bắt đầu chụp lại từ Mẫu 1/5.")
             continue
 
         manual_snap = (key == 32) and (primary is not None) and (aligned_curr is not None)
         auto_snap = (
             hint_ok
-            and (hold_ready_sec >= 0.25)
+            and (hold_ready_sec >= hold_target_sec)
             and ((now - last_snap_ts) >= interval_sec)
             and (primary is not None)
             and (aligned_curr is not None)
@@ -300,6 +405,10 @@ def capture_one_student_interactive(
 
         if manual_snap or auto_snap:
             assert primary is not None and aligned_curr is not None
+            if step_tag == "frontal" and curr_pose is not None:
+                # Lấy mốc trung tính của chính sinh viên này ở Mẫu 1/5 để căn chuẩn các bước Trái/Phải/Ngửa/Cúi
+                base_yaw = float(np.clip(curr_pose.signed_yaw, -0.09, 0.09))
+                base_pitch = float(np.clip(curr_pose.pitch_ratio, 0.41, 0.58))
             collected.append((step_tag, aligned_curr.copy(), raw_frame.copy(), primary.bbox.tolist()))
             thumbs.append(aligned_curr.copy())
             last_snap_ts = now
@@ -317,8 +426,9 @@ def capture_one_student_interactive(
         class_name,
         len(POSE_STEPS),
         len(POSE_STEPS),
+        "done",
         "HOÀN TẤT THU THẬP 5/5 GÓC MẶT!",
-        f"Đã lưu {cnt} vector 128-D vào CSDL thành công ✔",
+        f"Đã lưu {cnt} vector 128-D vào CSDL thành công!",
         True,
         None,
         0.0,

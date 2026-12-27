@@ -48,6 +48,24 @@ def _bgr_to_rgb_color(bgr: Tuple[int, int, int]) -> Tuple[int, int, int]:
     return (bgr[2], bgr[1], bgr[0])
 
 
+def _minimal_track_caption(tr: TrackRenderView, greeting_mode: str) -> str:
+    if tr.phase == TrackPhase.WAITING_GREETING:
+        return "Vẫy tay chào" if greeting_mode == "HAND_WAVE" else "Nhìn thẳng"
+    if tr.phase == TrackPhase.VERIFYING:
+        return "Đang xác nhận..."
+    if tr.phase in (TrackPhase.CONFIRMED, TrackPhase.ALREADY_CHECKED_IN):
+        return f"Đã điểm danh • {tr.full_name}" if tr.full_name else "Đã điểm danh"
+    if tr.phase == TrackPhase.SPOOF_REJECTED:
+        return "Cảnh báo giả mạo"
+    if tr.phase == TrackPhase.UNKNOWN_RETRY:
+        return "Chưa nhận diện"
+    if tr.phase == TrackPhase.FAR_IGNORED:
+        return "Bước lại gần"
+    if tr.phase == TrackPhase.TOO_CLOSE:
+        return "Lùi ra chút"
+    return ""
+
+
 def _phase_color_bgr(phase: TrackPhase) -> Tuple[int, int, int]:
     if phase in (TrackPhase.CONFIRMED, TrackPhase.ALREADY_CHECKED_IN):
         return (80, 215, 95)       # Xanh lá xác nhận
@@ -71,16 +89,15 @@ def _draw_corner_box(
     color: Tuple[int, int, int],
     thickness: int = 2,
 ) -> None:
-    cv2.rectangle(img, (x1, y1), (x2, y2), color, 1, cv2.LINE_AA)
-    clen = max(12, min(28, int(0.2 * min(x2 - x1, y2 - y1))))
+    clen = max(14, min(26, int(0.16 * min(x2 - x1, y2 - y1))))
     for px, py, sx, sy in (
         (x1, y1, 1, 1),
         (x2, y1, -1, 1),
         (x1, y2, 1, -1),
         (x2, y2, -1, -1),
     ):
-        cv2.line(img, (px, py), (px + sx * clen, py), color, thickness + 1, cv2.LINE_AA)
-        cv2.line(img, (px, py), (px, py + sy * clen), color, thickness + 1, cv2.LINE_AA)
+        cv2.line(img, (px, py), (px + sx * clen, py), color, thickness, cv2.LINE_AA)
+        cv2.line(img, (px, py), (px, py + sy * clen), color, thickness, cv2.LINE_AA)
 
 
 def _draw_optical_flow_debug(
@@ -198,51 +215,42 @@ class KioskUIRenderer:
             col = _phase_color_bgr(tr.phase)
             _draw_corner_box(video_panel, bx1, by1, bx2, by2, col, thickness=2)
 
-            # Vẽ 5 điểm Facial Landmarks khi bật Debug hoặc đang căn chỉnh
-            if debug_overlay or tr.phase == TrackPhase.WAITING_GREETING:
+            # Thanh tiến trình mảnh (4px) + cụm từ trạng thái tối giản ngay dưới khung mặt
+            bar_w = bx2 - bx1
+            bar_y = min(self.canvas_h - 60, by2 + 10)
+            cv2.rectangle(video_panel, (bx1, bar_y), (bx1 + bar_w, bar_y + 4), (48, 52, 58), -1)
+            prog = max(0.0, min(1.0, tr.greeting_progress))
+            if prog > 0.0:
+                cv2.rectangle(
+                    video_panel, (bx1, bar_y), (bx1 + int(bar_w * prog), bar_y + 4), col, -1
+                )
+
+            caption = _minimal_track_caption(tr, out.greeting_mode)
+            if caption:
+                # Truyền tọa độ âm -(tâm X) để đánh dấu căn giữa dưới thanh tiến trình
+                center_x = (bx1 + bx2) // 2
+                text_items.append((-center_x, bar_y + 9, caption, 14, True, col))
+
+            if debug_overlay:
                 for pt in tr.landmarks:
                     lx = int(pt[0] * scale - ox)
                     ly = int(pt[1] * scale - oy)
                     if 0 <= lx < self.video_w and 0 <= ly < self.canvas_h:
                         cv2.circle(video_panel, (lx, ly), 3, (80, 245, 255), -1, cv2.LINE_AA)
-
-            # Thanh tiến trình Cử chỉ Chào ngay dưới khung mặt
-            bar_w = max(110, bx2 - bx1)
-            bar_y = min(self.canvas_h - 48, by2 + 8)
-            cv2.rectangle(video_panel, (bx1, bar_y), (bx1 + bar_w, bar_y + 8), (50, 50, 50), -1)
-            fill_w = int(bar_w * max(0.0, min(1.0, tr.greeting_progress)))
-            if fill_w > 0:
-                cv2.rectangle(video_panel, (bx1, bar_y), (bx1 + fill_w, bar_y + 8), col, -1)
-
-            # Nhãn ID + Khoảng cách Pinhole phía trên hộp mặt
-            top_tag = f"ID#{tr.track_id} | {tr.distance_cm:.0f} cm"
-            if debug_overlay:
-                top_tag += f" | Q={tr.quality_score:.2f}"
-            cv2.rectangle(
-                video_panel,
-                (bx1, max(48, by1 - 26)),
-                (min(self.video_w - 4, bx1 + 215), max(48, by1 - 2)),
-                (22, 22, 22),
-                -1,
-            )
-            text_items.append((bx1 + 6, max(49, by1 - 25), top_tag, 14, True, col))
-            text_items.append((bx1, min(self.canvas_h - 62, bar_y + 11), tr.status_label, 14, True, (245, 245, 245)))
-
-            if debug_overlay and idx == 0:
-                # Quy đổi tỉ lệ từ tọa độ ảnh gốc sang video_panel
-                _draw_optical_flow_debug(video_panel, tr, scale, scale)
-                if tr.debug_greeting is not None:
-                    dbg = tr.debug_greeting
-                    text_items.append(
-                        (
-                            16,
-                            self.canvas_h - 186,
-                            f"[DEBUG CV] YCbCr Skin={dbg.skin_ratio:.2f} | Flow u_hand={dbg.u_hand:+.2f} | u_face={dbg.u_face:+.2f} | Flips={dbg.direction_flips}",
-                            13,
-                            True,
-                            (180, 235, 255),
+                if idx == 0:
+                    _draw_optical_flow_debug(video_panel, tr, scale, scale)
+                    if tr.debug_greeting is not None:
+                        dbg = tr.debug_greeting
+                        text_items.append(
+                            (
+                                16,
+                                self.canvas_h - 186,
+                                f"[DEBUG CV] YCbCr Skin={dbg.skin_ratio:.2f} | Flow u_hand={dbg.u_hand:+.2f} | u_face={dbg.u_face:+.2f} | Flips={dbg.direction_flips}",
+                                13,
+                                True,
+                                (180, 235, 255),
+                            )
                         )
-                    )
 
         # Nếu hệ thống đang ở chế độ SLEEP (Background Subtraction tiết kiệm CPU)
         if out.is_sleeping:
@@ -272,43 +280,37 @@ class KioskUIRenderer:
         cv2.line(canvas, (dx, 0), (dx, self.canvas_h), (75, 70, 65), 2)
 
         # Khối Thống kê Sĩ số trên cùng
-        cv2.rectangle(canvas, (dx + 14, 14), (self.canvas_w - 14, 128), (42, 38, 34), -1)
-        cv2.rectangle(canvas, (dx + 14, 14), (self.canvas_w - 14, 128), (78, 72, 64), 1)
+        cv2.rectangle(canvas, (dx + 14, 14), (self.canvas_w - 14, 74), (42, 38, 34), -1)
+        cv2.rectangle(canvas, (dx + 14, 14), (self.canvas_w - 14, 74), (78, 72, 64), 1)
 
         # Khối Thẻ Sinh viên vừa điểm danh (Featured Card)
-        cv2.rectangle(canvas, (dx + 14, 140), (self.canvas_w - 14, 326), (40, 44, 38), -1)
-        cv2.rectangle(canvas, (dx + 14, 140), (self.canvas_w - 14, 326), (80, 145, 90), 1)
+        cv2.rectangle(canvas, (dx + 14, 86), (self.canvas_w - 14, 266), (40, 44, 38), -1)
+        cv2.rectangle(canvas, (dx + 14, 86), (self.canvas_w - 14, 266), (80, 145, 90), 1)
 
         # Khối Nhật ký Điểm danh gần nhất
-        cv2.rectangle(canvas, (dx + 14, 338), (self.canvas_w - 14, self.canvas_h - 14), (36, 33, 30), -1)
-        cv2.rectangle(canvas, (dx + 14, 338), (self.canvas_w - 14, self.canvas_h - 14), (68, 63, 58), 1)
+        cv2.rectangle(canvas, (dx + 14, 278), (self.canvas_w - 14, self.canvas_h - 14), (36, 33, 30), -1)
+        cv2.rectangle(canvas, (dx + 14, 278), (self.canvas_w - 14, self.canvas_h - 14), (68, 63, 58), 1)
 
         # Chèn ảnh đối chiếu trên Featured Card nếu có lượt điểm danh
         if out.latest_checkin is not None:
             lc = out.latest_checkin
             av_img = self._load_avatar(str(lc.get("avatar_path", "")))
             if av_img is not None:
-                canvas[182 : 182 + 86, dx + 26 : dx + 26 + 86] = av_img
-                cv2.rectangle(canvas, (dx + 26, 182), (dx + 112, 268), (160, 160, 160), 1)
+                canvas[128 : 128 + 86, dx + 26 : dx + 26 + 86] = av_img
+                cv2.rectangle(canvas, (dx + 26, 128), (dx + 112, 214), (160, 160, 160), 1)
 
             live_al = lc.get("live_aligned_bgr")
             if isinstance(live_al, np.ndarray) and live_al.size > 0:
                 live_86 = cv2.resize(live_al, (86, 86), interpolation=cv2.INTER_AREA)
-                canvas[182 : 182 + 86, dx + 120 : dx + 120 + 86] = live_86
-                cv2.rectangle(canvas, (dx + 120, 182), (dx + 206, 268), (85, 225, 105), 2)
+                canvas[128 : 128 + 86, dx + 120 : dx + 120 + 86] = live_86
+                cv2.rectangle(canvas, (dx + 120, 128), (dx + 206, 214), (85, 225, 105), 2)
 
         # 3. Vẽ toàn bộ chữ Tiếng Việt sắc nét một lần duy nhất qua Pillow
         pil_img = Image.fromarray(cv2.cvtColor(canvas, cv2.COLOR_BGR2RGB))
         draw = ImageDraw.Draw(pil_img)
 
-        # Thanh thông tin kỹ thuật phía trên Video
-        mode_vi = "VẪY TAY CHÀO" if out.greeting_mode == "HAND_WAVE" else "NHÌN THẲNG NHANH"
-        clahe_vi = "BẬT" if out.clahe_enabled else "TẮT"
-        top_bar = (
-            f"FPS: {out.fps:4.1f}  |  Detector: {out.detector_type}  |  "
-            f"YCbCr-CLAHE: {clahe_vi}  |  Chế độ: {mode_vi}  |  {out.matcher_info}"
-        )
-        draw.text((14, 12), top_bar, font=_get_font(14, True), fill=(235, 240, 245))
+        # Thanh thông tin phía trên Video
+        draw.text((14, 12), f"FPS: {out.fps:4.1f}", font=_get_font(14, True), fill=(235, 240, 245))
 
         # Thanh phím tắt phía dưới Video
         bottom_bar = (
@@ -319,31 +321,23 @@ class KioskUIRenderer:
 
         # Các nhãn gắn theo Track trên Video
         for tx, ty, txt, fsize, fbold, col_bgr in text_items:
-            draw.text((tx, ty), txt, font=_get_font(fsize, fbold), fill=_bgr_to_rgb_color(col_bgr))
+            fnt = _get_font(fsize, fbold)
+            if tx < 0:
+                tw = int(draw.textlength(txt, font=fnt))
+                tx = max(8, min(self.video_w - tw - 8, (-tx) - tw // 2))
+            draw.text((tx, ty), txt, font=fnt, fill=_bgr_to_rgb_color(col_bgr))
 
         # Nội dung Dashboard bên phải
         draw.text(
-            (dx + 26, 22),
-            "KIOSK ĐIỂM DANH THỊ GIÁC MÁY TÍNH",
-            font=_get_font(16, True),
-            fill=(110, 210, 255),
-        )
-        draw.text(
-            (dx + 26, 50),
+            (dx + 26, 31),
             f"Có mặt hôm nay:  {out.present_today} / {out.enrolled_students} sinh viên",
             font=_get_font(18, True),
             fill=(110, 240, 130),
         )
-        draw.text(
-            (dx + 26, 84),
-            f"CSDL Đặc trưng: {out.enrolled_vectors} vectors (128-D SFace)  |  Cự ly chào: 40–145 cm",
-            font=_get_font(12, False),
-            fill=(190, 195, 200),
-        )
 
         # Thẻ Sinh viên vừa điểm danh
         draw.text(
-            (dx + 26, 148),
+            (dx + 26, 96),
             "XÁC NHẬN GẦN NHẤT",
             font=_get_font(14, True),
             fill=(130, 235, 145),
@@ -353,40 +347,34 @@ class KioskUIRenderer:
             has_live_thumb = isinstance(lc.get("live_aligned_bgr"), np.ndarray)
             info_x = dx + (216 if has_live_thumb else 124)
             draw.text(
-                (info_x, 180),
+                (info_x, 134),
                 str(lc.get("full_name", "")),
                 font=_get_font(16, True),
                 fill=(255, 255, 255),
             )
             draw.text(
-                (info_x, 206),
+                (info_x, 162),
                 f"MSSV: {lc.get('student_id', '')}",
                 font=_get_font(14, True),
                 fill=(180, 225, 255),
             )
             if lc.get("class_name"):
                 draw.text(
-                    (info_x, 228),
+                    (info_x, 186),
                     f"Lớp: {lc.get('class_name')}",
                     font=_get_font(13, False),
                     fill=(210, 210, 210),
                 )
-            draw.text(
-                (info_x, 250),
-                f"Cosine: {float(lc.get('cosine_score', 0.0)):.3f}  |  {float(lc.get('distance_cm', 0.0)):.0f} cm",
-                font=_get_font(13, True),
-                fill=(120, 240, 140),
-            )
             ctime_full = str(lc.get("checkin_time", ""))
             draw.text(
-                (dx + 26, 286),
-                f"Thời gian: {ctime_full}   ({lc.get('greeting_type', '')})",
+                (dx + 26, 228),
+                f"Thời gian: {ctime_full}",
                 font=_get_font(13, False),
                 fill=(200, 210, 200),
             )
         else:
             draw.text(
-                (dx + 26, 210),
+                (dx + 26, 152),
                 "Chưa có lượt điểm danh nào trong buổi này.\nHãy bước tới ~75 cm và vẫy tay chào camera!",
                 font=_get_font(14, False),
                 fill=(175, 180, 185),
@@ -394,12 +382,12 @@ class KioskUIRenderer:
 
         # Bảng Nhật ký gần nhất
         draw.text(
-            (dx + 26, 348),
+            (dx + 26, 290),
             "NHẬT KÝ ĐIỂM DANH TRONG BUỔI",
             font=_get_font(14, True),
             fill=(230, 210, 140),
         )
-        y_row = 382
+        y_row = 324
         if not out.recent_logs:
             draw.text(
                 (dx + 26, y_row),
@@ -408,7 +396,7 @@ class KioskUIRenderer:
                 fill=(145, 145, 145),
             )
         else:
-            for idx, item in enumerate(out.recent_logs[:8], start=1):
+            for idx, item in enumerate(out.recent_logs[:9], start=1):
                 t_part = str(item.get("checkin_time", ""))[-8:]
                 name_short = str(item.get("full_name", ""))[:20]
                 sid = str(item.get("student_id", ""))

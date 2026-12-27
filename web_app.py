@@ -425,6 +425,30 @@ def api_export_xlsx() -> FileResponse:
     )
 
 
+def _pick_free_port(preferred: int = 8080) -> int:
+    import socket
+
+    for port in range(preferred, preferred + 20):
+        busy = False
+        for family, addr in ((socket.AF_INET, "127.0.0.1"), (socket.AF_INET6, "::1")):
+            try:
+                with socket.socket(family, socket.SOCK_STREAM) as s:
+                    s.settimeout(0.15)
+                    if s.connect_ex((addr, port)) == 0:
+                        busy = True
+                        break
+            except OSError:
+                continue
+        if not busy:
+            return port
+    return preferred
+
+
 if __name__ == "__main__":
-    print("\n🌐 Mở trình duyệt truy cập: http://localhost:8000\n")
-    uvicorn.run(app, host="0.0.0.0", port=8000, log_level="info")
+    import webbrowser
+
+    port = _pick_free_port(8080)
+    url = f"http://127.0.0.1:{port}"
+    print(f"\n🌐 Đang khởi động Web Dashboard tại: {url}\n")
+    threading.Timer(1.2, lambda: webbrowser.open(url)).start()
+    uvicorn.run(app, host="127.0.0.1", port=port, log_level="info")

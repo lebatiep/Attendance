@@ -9,6 +9,7 @@ Tích hợp tự động chọn Backend phần cứng (CUDA trên MSI GF63 nếu
 from __future__ import annotations
 
 import os
+import threading
 from pathlib import Path
 from typing import List, Tuple
 
@@ -104,6 +105,7 @@ class FaceDetector:
             # Giới hạn 4 luồng SIMD tránh nghẽn đồng bộ luồng OpenMP trên mạng CNN siêu nhẹ YuNet (tăng tốc ~8-10 lần!)
             cv2.setNumThreads(min(4, max(1, os.cpu_count() or 4)))
         self._input_size: Tuple[int, int] = (320, 320)
+        self._infer_lock = threading.Lock()
         self._yunet = None
         self._haar = None
 
@@ -160,11 +162,11 @@ class FaceDetector:
 
         if self.detector_type == "yunet":
             assert self._yunet is not None
-            if (ww, wh) != self._input_size:
-                self._input_size = (ww, wh)
-                self._yunet.setInputSize(self._input_size)
-
-            _, faces = self._yunet.detect(work_img)
+            with self._infer_lock:
+                if (ww, wh) != self._input_size:
+                    self._input_size = (ww, wh)
+                    self._yunet.setInputSize(self._input_size)
+                _, faces = self._yunet.detect(work_img)
             if faces is None or len(faces) == 0:
                 return []
 
