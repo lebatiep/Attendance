@@ -3,7 +3,8 @@ CỔNG WEB KIOSK & QUẢN LÝ THU THẬP DỮ LIỆU LỚP HỌC (FASTAPI DASHBO
 Dùng chung 100% lõi Computer Vision (AttendancePipelineEngine) với bản Desktop, bổ sung:
 - Luồng hình ảnh trực tiếp MJPEG 1280x720 ngay trên trình duyệt (chuyển đổi nóng CLAHE, Debug CV, Mode).
 - Biểu mẫu Tiếng Việt thu thập dữ liệu các bạn trong lớp cực nhanh:
-  + Cách 1: Nhập MSSV + Họ tên + Lớp -> Bấm "Chụp 5 góc mặt trực tiếp từ Webcam".
+  + Nhập danh sách lớp từ Excel một lần, sau đó mỗi bạn chỉ cần điền MSV.
+  + Cách 1: Nhập MSV -> Bấm "Chụp 5 góc mặt trực tiếp từ Webcam".
   + Cách 2: Tải lên 1–5 ảnh chân dung bạn bè gửi qua Zalo ngay trên trình duyệt.
 - Tải xuống trực tiếp file Báo cáo Điểm danh Excel (.xlsx) & CSV.
 """
@@ -26,6 +27,7 @@ from src.camera import ThreadedCamera
 from src.config_loader import load_config
 from src.database import AttendanceDatabase
 from src.geometry_3d import align_face_5pts
+from src.roster import import_roster
 from src.state_machine import AttendancePipelineEngine
 from src.ui_renderer import KioskUIRenderer
 
@@ -138,12 +140,14 @@ HTML_PAGE = """<!DOCTYPE html>
     <div>
       <div class="card">
         <h3 style="margin-top:0; color:#38bdf8">➕ Thu thập Khuôn mặt Bạn cùng Lớp (Ngày mai)</h3>
-        <label>Mã số sinh viên (MSSV) *</label>
-        <input type="text" id="sid" placeholder="VD: 20230001" />
-        <label>Họ và Tên (có dấu) *</label>
-        <input type="text" id="fname" placeholder="VD: Nguyễn Văn A" />
-        <label>Lớp</label>
-        <input type="text" id="cname" value="CV-2026" />
+        <label>Danh sách lớp (file Excel .xlsx có cột MSV, Họ tên, Lớp)</label>
+        <input type="file" id="roster" accept=".xlsx" />
+        <button style="width:100%" onclick="uploadRoster()">📋 Nhập danh sách lớp</button>
+
+        <hr style="border-color:#334155; margin:12px 0" />
+        <label>Mã sinh viên (MSV) *</label>
+        <input type="text" id="sid" placeholder="VD: 20230001" autocomplete="off" oninput="showName()" />
+        <div id="who" style="margin-bottom:10px; font-weight:600"></div>
 
         <button class="btn-green" style="width:100%; margin-bottom:10px; padding:10px" onclick="enrollWebcam()">
           📸 Chụp nhanh 5 mẫu trực tiếp từ Webcam (~2.5 giây)
@@ -164,17 +168,42 @@ HTML_PAGE = """<!DOCTYPE html>
       const d = await r.json();
       document.getElementById('msg').innerText = d.message || 'Đã cập nhật!';
     }
+    let students = [];
+    const esc = v => String(v ?? '').replace(/[&<>"']/g, c => '&#' + c.charCodeAt(0) + ';');
+    function findStudent() {
+      const sid = document.getElementById('sid').value.trim().toUpperCase();
+      return students.find(s => s.student_id === sid);
+    }
+    function showName() {
+      const s = findStudent();
+      const typed = document.getElementById('sid').value.trim();
+      document.getElementById('who').innerText = !typed ? ''
+        : s ? '✔ ' + s.full_name + (s.class_name ? ' - ' + s.class_name : '') + (s.num_samples ? ' (đã có dữ liệu, chụp sẽ ghi đè)' : '')
+        : 'MSV không có trong danh sách lớp';
+    }
+    async function uploadRoster() {
+      const f = document.getElementById('roster').files[0];
+      if (!f) { alert('Hãy chọn file Excel (.xlsx)!'); return; }
+      const fd = new FormData();
+      fd.append('file', f);
+      const r = await fetch('/api/import_roster', {method: 'POST', body: fd});
+      const d = await r.json();
+      document.getElementById('msg').innerText = d.message || d.detail;
+      if (r.ok) refreshStudents();
+    }
     async function refreshStudents() {
       const r = await fetch('/api/students');
       const list = await r.json();
+      students = list;
+      showName();
       document.getElementById('stuCount').innerText = list.length;
       const tb = document.getElementById('stuTable');
       tb.innerHTML = list.map(s => `
         <tr>
-          <td><b>${s.student_id}</b></td>
-          <td>${s.full_name}</td>
-          <td>${s.class_name || ''}</td>
-          <td>${s.num_samples} góc</td>
+          <td><b>${esc(s.student_id)}</b></td>
+          <td>${esc(s.full_name)}</td>
+          <td>${esc(s.class_name)}</td>
+          <td>${s.num_samples ? s.num_samples + ' góc' : 'Chưa thu thập'}</td>
           <td class="${s.last_checkin_time ? 'badge-ok' : 'badge-miss'}">
             ${s.last_checkin_time ? '✔ ' + s.last_checkin_time.slice(-8) : 'Chưa điểm danh'}
           </td>
@@ -183,31 +212,27 @@ HTML_PAGE = """<!DOCTYPE html>
     }
     async function enrollWebcam() {
       const sid = document.getElementById('sid').value.trim();
-      const fname = document.getElementById('fname').value.trim();
-      const cname = document.getElementById('cname').value.trim();
-      if (!sid || !fname) { alert('Vui lòng nhập đủ MSSV và Họ tên!'); return; }
+      if (!findStudent()) { alert('Vui lòng nhập MSV có trong danh sách lớp!'); return; }
       document.getElementById('msg').innerText = '⏳ Đang chụp 5 mẫu khuôn mặt từ Webcam (hãy xoay nhẹ đầu)...';
       const fd = new FormData();
-      fd.append('student_id', sid); fd.append('full_name', fname); fd.append('class_name', cname);
+      fd.append('student_id', sid);
       const r = await fetch('/api/enroll_webcam', {method: 'POST', body: fd});
       const d = await r.json();
       document.getElementById('msg').innerText = d.message || d.detail;
-      if (r.ok) { document.getElementById('sid').value = ''; document.getElementById('fname').value = ''; refreshStudents(); }
+      if (r.ok) { document.getElementById('sid').value = ''; refreshStudents(); }
     }
     async function enrollUpload() {
       const sid = document.getElementById('sid').value.trim();
-      const fname = document.getElementById('fname').value.trim();
-      const cname = document.getElementById('cname').value.trim();
       const files = document.getElementById('photos').files;
-      if (!sid || !fname || files.length === 0) { alert('Nhập MSSV, Họ tên và chọn ít nhất 1 ảnh!'); return; }
+      if (!findStudent() || files.length === 0) { alert('Nhập MSV có trong danh sách lớp và chọn ít nhất 1 ảnh!'); return; }
       const fd = new FormData();
-      fd.append('student_id', sid); fd.append('full_name', fname); fd.append('class_name', cname);
+      fd.append('student_id', sid);
       for (const f of files) fd.append('files', f);
       document.getElementById('msg').innerText = '⏳ Đang trích xuất vector 128-D...';
       const r = await fetch('/api/enroll_upload', {method: 'POST', body: fd});
       const d = await r.json();
       document.getElementById('msg').innerText = d.message || d.detail;
-      if (r.ok) { document.getElementById('sid').value = ''; document.getElementById('fname').value = ''; document.getElementById('photos').value = ''; refreshStudents(); }
+      if (r.ok) { document.getElementById('sid').value = ''; document.getElementById('photos').value = ''; refreshStudents(); }
     }
     async function delStu(sid) {
       if (!confirm('Xóa sinh viên ' + sid + '?')) return;
@@ -295,13 +320,31 @@ def api_toggle_detector() -> Dict[str, str]:
     return {"message": f"Đã chuyển Detector sang: {dt_name.upper()}"}
 
 
+def _require_student(rt: WebKioskRuntime, student_id: str) -> Dict[str, str]:
+    student = rt.db.get_student(student_id)
+    if student is None:
+        raise HTTPException(status_code=404, detail="MSV không có trong danh sách lớp.")
+    return student
+
+
+@app.post("/api/import_roster")
+def api_import_roster(file: UploadFile = File(...)) -> Dict[str, str]:
+    rt = get_runtime()
+    try:
+        count = import_roster(rt.db, file.file)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=f"Không đọc được file Excel: {exc}")
+    rt.engine.reload_database()
+    return {"message": f"✔ Đã nạp {count} sinh viên từ danh sách lớp."}
+
+
 @app.post("/api/enroll_webcam")
 def api_enroll_webcam(
     student_id: str = Form(...),
-    full_name: str = Form(...),
-    class_name: str = Form("CV-2026"),
 ) -> Dict[str, str]:
     rt = get_runtime()
+    student = _require_student(rt, student_id)
+    full_name, class_name = student["full_name"], student["class_name"]
     cam = rt.ensure_camera()
     samples = []
     tags = ["frontal_1", "pose_2", "pose_3", "pose_4", "pose_5"]
@@ -338,11 +381,11 @@ def api_enroll_webcam(
 @app.post("/api/enroll_upload")
 async def api_enroll_upload(
     student_id: str = Form(...),
-    full_name: str = Form(...),
-    class_name: str = Form("CV-2026"),
     files: List[UploadFile] = File(...),
 ) -> Dict[str, str]:
     rt = get_runtime()
+    student = _require_student(rt, student_id)
+    full_name, class_name = student["full_name"], student["class_name"]
     samples = []
     for idx, uf in enumerate(files[:8], start=1):
         content = await uf.read()

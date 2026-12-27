@@ -17,6 +17,9 @@ Thumbs.db
 .DS_Store
 
 # Runtime Databases & Personal Student Data (kept local during data collection)
+# Class roster files
+*.xlsx
+
 data/attendance.db
 data/attendance.db-journal
 data/attendance.db-wal

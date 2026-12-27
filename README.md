@@ -40,14 +40,24 @@ python models/download_models.py
 
 ---
 
+### Nạp danh sách lớp từ Excel (làm một lần)
+
+File `.xlsx` có dòng tiêu đề gồm **MSV** và **Họ và tên** (hoặc hai cột **Họ đệm**, **Tên**), cột **Lớp** không bắt buộc. Tải file lên ở Web Dashboard, hoặc chạy:
+
+```bash
+python enroll_app.py --roster danh_sach_lop.xlsx --class-name "CV-2026"
+```
+
+Sinh viên trong danh sách nhưng chưa điểm danh được ghi **VẮNG MẶT** trong báo cáo. Nếu MSV bắt đầu bằng số 0, hãy định dạng cột MSV là *Text*.
+
 ### Bước 2: Thu thập Dữ liệu Khuôn mặt các bạn trong lớp (3 Cách Linh hoạt)
 
 * **Cách 1 — Thu thập nối tiếp trực tiếp qua Webcam tại lớp (Nhanh nhất ~5 giây/bạn):**
   Nháy đúp **`2_Thu_Thap_Du_Lieu_Lop.bat`** (hoặc `python enroll_app.py`).
-  Webcam giữ mở liên tục; từng bạn ngồi vào cách màn hình ~70 cm, nhập `MSSV` + `Họ và Tên` -> hệ thống tự hướng dẫn chụp **5 góc mặt chuẩn** (Thẳng, Nghiêng trái nhẹ, Nghiêng phải nhẹ, Biểu cảm tự nhiên, Khoảng cách chào) và lưu ngay vào SQLite + `data/enrolled_faces/<MSSV>/`.
+  Webcam giữ mở liên tục; từng bạn ngồi vào cách màn hình ~70 cm, chỉ cần nhập `MSV` (sau khi đã nạp danh sách lớp ở trên) -> hệ thống tự hướng dẫn chụp **5 góc mặt chuẩn** (Thẳng, Nghiêng trái nhẹ, Nghiêng phải nhẹ, Biểu cảm tự nhiên, Khoảng cách chào) và lưu ngay vào SQLite + `data/enrolled_faces/<MSSV>/`.
 
 * **Cách 2 — Thu thập & Quản lý trên Giao diện Web Trình duyệt (`http://localhost:8000`):**
-  Nháy đúp **`4_Chay_Web_Dashboard.bat`** (hoặc `python web_app.py`), điền MSSV + Họ tên trên form Web để chụp từ Webcam hoặc tải ảnh selfie lên trực tiếp.
+  Nháy đúp **`4_Chay_Web_Dashboard.bat`** (hoặc `python web_app.py`), tải file Excel danh sách lớp lên rồi điền MSV trên form Web để chụp từ Webcam hoặc tải ảnh selfie lên trực tiếp.
 
 * **Cách 3 — Nhập hàng loạt từ thư mục ảnh các bạn gửi qua Zalo / Google Drive:**
   Đặt ảnh từng bạn vào thư mục con `<MSSV>_<Ho Va Ten>/` (hoặc đặt tên file ảnh `<MSSV>_<Ho Va Ten>.jpg`), sau đó chạy:

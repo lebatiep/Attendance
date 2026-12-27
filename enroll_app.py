@@ -37,6 +37,7 @@ from src.geometry_3d import (
 from src.preprocessing import IlluminationNormalizer
 from src.quality import compute_sharpness_metrics
 from src.recognizer import FaceRecognizerEngine
+from src.roster import import_roster
 from src.ui_renderer import _get_font
 
 # 5 bước thu thập góc mặt đa dạng giúp nhận diện cực kỳ bền vững khi nghiêng đầu / đổi khoảng cách
@@ -365,6 +366,11 @@ def import_students_from_folder(
 
     enrolled_students = 0
     for (sid, name), img_paths in grouped.items():
+        # Ưu tiên Họ tên/Lớp trong danh sách lớp, nên thư mục/ảnh chỉ cần đặt tên theo MSV
+        student = db.get_student(sid)
+        if student:
+            name = student["full_name"]
+        class_name = (student or {}).get("class_name") or class_name_default
         samples: List[Tuple[str, np.ndarray, np.ndarray, List[float]]] = []
         for idx, p in enumerate(img_paths[:8], start=1):
             # Dùng np.fromfile để đọc mượt đường dẫn có dấu Tiếng Việt trên Windows
@@ -383,7 +389,7 @@ def import_students_from_folder(
 
         if samples:
             cnt = save_enrolled_samples_to_disk_and_db(
-                sid, name, class_name_default, samples, recognizer, db
+                sid, name, class_name, samples, recognizer, db
             )
             enrolled_students += 1
             print(f"[Import] ✔ {sid} - {name}: Đã trích xuất & lưu {cnt} mẫu khuôn mặt.")
@@ -442,6 +448,7 @@ def main() -> None:
     parser.add_argument("--id", default=None, help="MSSV (nếu muốn đăng ký nhanh 1 người từ CLI)")
     parser.add_argument("--name", default=None, help="Họ và Tên sinh viên")
     parser.add_argument("--class-name", default="", help="Tên lớp (VD: CNTT-K68)")
+    parser.add_argument("--roster", default=None, help="File Excel (.xlsx) danh sách lớp: MSV, Họ tên, Lớp")
     parser.add_argument(
         "--import-folder",
         default=None,
@@ -456,6 +463,9 @@ def main() -> None:
 
     cfg = load_config()
     db = AttendanceDatabase()
+    if args.roster:
+        n = import_roster(db, args.roster, args.class_name)
+        print(f"[Danh sách lớp] ✔ Đã nạp {n} sinh viên từ {args.roster}")
     normalizer = IlluminationNormalizer(
         clip_limit=float(cfg["preprocessing"]["clahe_clip_limit"]),
         grid_size=int(cfg["preprocessing"]["clahe_grid_size"]),
@@ -504,32 +514,45 @@ def main() -> None:
     ).start()
 
     try:
-        if args.id and args.name:
+        if args.id:
+            student = db.get_student(args.id)
+            name = args.name or (student or {}).get("full_name")
+            if not name:
+                print(f"[!] MSV {args.id} không có trong danh sách lớp.")
+                return
+            cname = args.class_name or (student or {}).get("class_name") or ""
             capture_one_student_interactive(
-                cam, normalizer, detector, recognizer, db, cfg, args.id, args.name, args.class_name
+                cam, normalizer, detector, recognizer, db, cfg, args.id, name, cname
             )
             return
 
-        last_class = args.class_name or "CV-2026"
+        if not db.list_students():
+            print("[!] Chưa có danh sách lớp. Hãy chạy: python enroll_app.py --roster danh_sach_lop.xlsx")
+            return
+
         while True:
-            existing = db.list_students()
-            print(f"\n[CSDL hiện có: {len(existing)} sinh viên đã đăng ký]")
-            sid = input("👉 Nhập MSSV bạn tiếp theo (hoặc gõ 'q' để thoát): ").strip()
-            if not sid or sid.lower() in ("q", "quit", "exit"):
+            students = db.list_students()
+            done = sum(1 for s in students if s["num_samples"])
+            print(f"\n[Đã thu thập khuôn mặt: {done}/{len(students)} sinh viên]")
+            sid = input("👉 Nhập MSV (hoặc gõ 'q' để thoát): ").strip().upper()
+            if not sid or sid in ("Q", "QUIT", "EXIT"):
                 break
-            name = input("👉 Nhập Họ và Tên (có dấu): ").strip()
-            if not name:
-                print("  [!] Họ tên không được để trống.")
+            student = next((s for s in students if s["student_id"] == sid), None)
+            if student is None:
+                print(f"  [!] MSV {sid} không có trong danh sách lớp. Vui lòng kiểm tra lại.")
                 continue
-            cname_in = input(f"👉 Nhập Lớp [Enter để giữ '{last_class}']: ").strip()
-            if cname_in:
-                last_class = cname_in
+            name, cname = student["full_name"], student["class_name"] or ""
+            print(f"  → {name}  ({cname or 'chưa có lớp'})")
+            if student["num_samples"]:
+                again = input("  MSV này đã có dữ liệu khuôn mặt. Chụp lại? [y/N]: ").strip().lower()
+                if again != "y":
+                    continue
 
             ok = capture_one_student_interactive(
-                cam, normalizer, detector, recognizer, db, cfg, sid, name, last_class
+                cam, normalizer, detector, recognizer, db, cfg, sid, name, cname
             )
             if ok:
-                print(f"🎉 Đã lưu thành công sinh viên: {name} ({sid.upper()})!")
+                print(f"🎉 Đã lưu thành công sinh viên: {name} ({sid})!")
     except KeyboardInterrupt:
         print("\n[Enroll] Đã dừng thu thập.")
     finally:
