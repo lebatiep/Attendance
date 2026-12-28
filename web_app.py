@@ -37,9 +37,12 @@ from pydantic import BaseModel
 
 from enroll_app import (
     POSE_STEPS,
+    VIDEO_EXTS,
+    AsyncVideoKeyframeQueue,
     _draw_minimal_face_box,
     _draw_pose_guide_overlay,
     _evaluate_pose_step,
+    extract_best_keyframes_from_video_file,
     rebuild_db_from_enrolled_dir,
     save_enrolled_samples_to_disk_and_db,
 )
@@ -97,6 +100,20 @@ class LiveEnrollSession:
     result_message: str = ""
 
 
+@dataclass
+class LiveVideoRecordSession:
+    active: bool = False
+    cancel_requested: bool = False
+    student_id: str = ""
+    full_name: str = ""
+    class_name: str = ""
+    duration_sec: float = 5.0
+    start_ts: float = 0.0
+    recorded_frames: int = 0
+    just_queued_until_ts: float = 0.0
+    just_queued_msg: str = ""
+
+
 def _encode_thumb_b64(bgr_112: np.ndarray) -> str:
     ok, buf = cv2.imencode(".jpg", bgr_112, [int(cv2.IMWRITE_JPEG_QUALITY), 88])
     if not ok:
@@ -138,8 +155,122 @@ class WebKioskRuntime:
         self.last_fps: float = 0.0
         self._cam_lock = threading.Lock()
         self._enroll_lock = threading.Lock()
+        self._video_rec_lock = threading.Lock()
         self._latest_raw: Optional[np.ndarray] = None
         self.enroll_sess = LiveEnrollSession()
+        self.video_rec = LiveVideoRecordSession()
+        self.keyframe_queue = AsyncVideoKeyframeQueue(
+            cfg=self.cfg,
+            detector=self.engine.detector,
+            recognizer=self.engine.recognizer,
+            db=self.db,
+            on_student_ready=self._on_bg_keyframe_student_ready,
+        )
+
+    def _on_bg_keyframe_student_ready(self, _student_id: str) -> None:
+        self.renderer.invalidate_avatar_cache()
+        self.engine.reload_database()
+
+    def start_5s_video_recording(
+        self, student_id: str, full_name: str, class_name: str, duration_sec: float = 5.0
+    ) -> Dict[str, Any]:
+        dur = float(np.clip(duration_sec, 2.0, 10.0))
+        self.set_camera_running(True)
+        with self._video_rec_lock:
+            if self.video_rec.active:
+                self.video_rec.cancel_requested = True
+            self.video_rec = LiveVideoRecordSession(
+                active=True,
+                cancel_requested=False,
+                student_id=student_id,
+                full_name=full_name,
+                class_name=class_name,
+                duration_sec=dur,
+                start_ts=time.perf_counter(),
+                recorded_frames=0,
+            )
+            sess_ref = self.video_rec
+
+        def _record_clip_worker() -> None:
+            frames: List[np.ndarray] = []
+            t0 = sess_ref.start_ts
+            target_interval = 1.0 / 20.0  # ~20 FPS => ~100 frames cho clip 5 giây
+            next_tick = t0
+            while True:
+                now = time.perf_counter()
+                if sess_ref.cancel_requested or (now - t0) >= dur:
+                    break
+                cam = self.ensure_camera()
+                if cam is not None:
+                    ok_f, raw_f, _, _ = cam.read()
+                    if ok_f and raw_f is not None:
+                        frames.append(raw_f.copy())
+                        with self._video_rec_lock:
+                            sess_ref.recorded_frames = len(frames)
+                next_tick += target_interval
+                sleep_s = next_tick - time.perf_counter()
+                if sleep_s > 0:
+                    time.sleep(min(sleep_s, 0.05))
+                else:
+                    next_tick = time.perf_counter()
+
+            canceled = sess_ref.cancel_requested
+            actual_dur = max(0.3, time.perf_counter() - t0)
+            eff_fps = len(frames) / actual_dur if frames else 15.0
+            with self._video_rec_lock:
+                sess_ref.active = False
+                if not canceled and frames:
+                    sess_ref.just_queued_until_ts = time.perf_counter() + 1.8
+                    sess_ref.just_queued_msg = (
+                        f"Đã thu xong video 5s của {full_name} — Đang tự lọc Keyframe ở phía sau!"
+                    )
+
+            if not canceled and frames:
+                self.keyframe_queue.enqueue(
+                    student_id=student_id,
+                    full_name=full_name,
+                    class_name=class_name,
+                    frames=frames,
+                    fps=eff_fps,
+                )
+            else:
+                frames.clear()
+
+        threading.Thread(target=_record_clip_worker, daemon=True, name=f"Rec5s_{student_id}").start()
+        return self.video_enroll_status_dict()
+
+    def cancel_5s_video_recording(self) -> Dict[str, Any]:
+        with self._video_rec_lock:
+            self.video_rec.cancel_requested = True
+            self.video_rec.active = False
+        return self.video_enroll_status_dict()
+
+    def video_enroll_status_dict(self) -> Dict[str, Any]:
+        with self._video_rec_lock:
+            vr = self.video_rec
+            now = time.perf_counter()
+            if vr.active:
+                elapsed = max(0.0, min(vr.duration_sec, now - vr.start_ts))
+                remain = max(0.0, vr.duration_sec - elapsed)
+                prog = min(1.0, elapsed / max(0.1, vr.duration_sec))
+            else:
+                elapsed = 0.0
+                remain = 0.0
+                prog = 0.0
+            rec_info = {
+                "active": vr.active,
+                "student_id": vr.student_id,
+                "full_name": vr.full_name,
+                "duration_sec": vr.duration_sec,
+                "elapsed_sec": round(elapsed, 2),
+                "remain_sec": round(remain, 1),
+                "progress": round(prog, 3),
+                "recorded_frames": vr.recorded_frames,
+            }
+        return {
+            "recording": rec_info,
+            "queue": self.keyframe_queue.status_snapshot(),
+        }
 
     def ensure_camera(self, preferred_source: Any = None) -> Optional[ThreadedCamera]:
         with self._cam_lock:
@@ -196,6 +327,8 @@ class WebKioskRuntime:
         step_tag: str,
         hint_ok: bool,
         caption: str = "",
+        rec_progress: Optional[float] = None,
+        rec_badge: str = "",
     ) -> np.ndarray:
         """Kết xuất khung ngắm riêng cho Tab Thu thập Khuôn mặt (tách biệt hoàn toàn với Camera Điểm danh)."""
         canvas = cv2.resize(frame_bgr, (1280, 720), interpolation=cv2.INTER_LINEAR)
@@ -206,11 +339,21 @@ class WebKioskRuntime:
         if det is not None:
             x1, y1, x2, y2 = [int(v * s) for v, s in zip(det.bbox, (sx, sy, sx, sy))]
             face_rect = (x1, y1, x2, y2)
-            box_col = (90, 230, 115) if (active and hint_ok) else (235, 235, 235)
+            box_col = (90, 230, 115) if hint_ok else (235, 235, 235)
             _draw_minimal_face_box(canvas, face_rect, box_col)
 
         if active and step_idx < len(POSE_STEPS):
             _draw_pose_guide_overlay(canvas, step_tag, face_rect, hint_ok)
+
+        if rec_badge:
+            ov_top = canvas.copy()
+            cv2.rectangle(ov_top, (22, 18), (470, 62), (20, 24, 34), -1)
+            cv2.addWeighted(ov_top, 0.76, canvas, 0.24, 0, canvas)
+            cv2.circle(canvas, (44, 40), 8, (55, 55, 240), -1, cv2.LINE_AA)
+            pil_b = Image.fromarray(cv2.cvtColor(canvas, cv2.COLOR_BGR2RGB))
+            draw_b = ImageDraw.Draw(pil_b)
+            draw_b.text((62, 26), rec_badge, font=_get_font(19, True), fill=(248, 250, 252))
+            canvas = cv2.cvtColor(np.asarray(pil_b), cv2.COLOR_RGB2BGR)
 
         if caption:
             pil_img = Image.fromarray(cv2.cvtColor(canvas, cv2.COLOR_BGR2RGB))
@@ -220,7 +363,7 @@ class WebKioskRuntime:
             pad_x = 20
             bx1 = max(20, (1280 - tw) // 2 - pad_x)
             bx2 = min(1260, (1280 + tw) // 2 + pad_x)
-            by1, by2 = 650, 696
+            by1, by2 = 646, 692
             canvas_bgr = cv2.cvtColor(np.asarray(pil_img), cv2.COLOR_RGB2BGR)
             ov = canvas_bgr.copy()
             cv2.rectangle(ov, (bx1, by1), (bx2, by2), (20, 24, 34), -1)
@@ -231,6 +374,11 @@ class WebKioskRuntime:
             draw.text(((1280 - tw) // 2, by1 + 9), caption, font=font, fill=txt_col)
             canvas = cv2.cvtColor(np.asarray(pil_img), cv2.COLOR_RGB2BGR)
 
+        if rec_progress is not None:
+            p_clamped = float(np.clip(rec_progress, 0.0, 1.0))
+            cv2.rectangle(canvas, (0, 710), (1280, 720), (40, 45, 56), -1)
+            cv2.rectangle(canvas, (0, 710), (int(1280 * p_clamped), 720), (90, 230, 115), -1)
+
         return cv2.resize(canvas, (960, 540), interpolation=cv2.INTER_AREA)
 
     def process_enroll_frame(self, raw_frame: np.ndarray, dt: float) -> np.ndarray:
@@ -239,22 +387,50 @@ class WebKioskRuntime:
         dets = self.engine.detector.detect(proc)
         primary = dets[0] if dets else None
 
+        with self._video_rec_lock:
+            vr = self.video_rec
+            vr_active = vr.active
+            now = time.perf_counter()
+            if vr_active:
+                elapsed = max(0.0, now - vr.start_ts)
+                remain = max(0.0, vr.duration_sec - elapsed)
+                prog = min(1.0, elapsed / max(0.1, vr.duration_sec))
+                rec_badge = f"REC • Còn {remain:0.1f}s / {vr.duration_sec:0.0f}s  ({vr.student_id})"
+                rec_caption = f"{vr.full_name} — Nhìn camera & xoay nhẹ mặt tự nhiên trong 5 giây"
+            else:
+                prog = None
+                rec_badge = ""
+                rec_caption = vr.just_queued_msg if (now < vr.just_queued_until_ts) else ""
+
+        if vr_active:
+            return self._draw_web_enroll_viewport(
+                proc,
+                det=primary,
+                active=False,
+                step_idx=0,
+                step_tag="rec_5s",
+                hint_ok=primary is not None,
+                caption=rec_caption,
+                rec_progress=prog,
+                rec_badge=rec_badge,
+            )
+
+        with self._enroll_lock:
+            is_manual_active = self.enroll_sess.active
+
+        if not is_manual_active:
+            return self._draw_web_enroll_viewport(
+                proc,
+                det=primary,
+                active=False,
+                step_idx=0,
+                step_tag="standby",
+                hint_ok=bool(rec_caption),
+                caption=rec_caption,
+            )
+
         with self._enroll_lock:
             sess = self.enroll_sess
-            if not sess.active:
-                # Chế độ khung ngắm chờ nhập MSV (hoặc vừa chụp xong 5/5 góc): chỉ hiện khung căn mặt sạch sẽ
-                done_caption = ""
-                if sess.done and time.perf_counter() < sess.done_until_ts:
-                    done_caption = "Hoàn tất thu thập 5/5 góc mặt!"
-                return self._draw_web_enroll_viewport(
-                    proc,
-                    det=primary,
-                    active=False,
-                    step_idx=0,
-                    step_tag="standby",
-                    hint_ok=bool(done_caption),
-                    caption=done_caption,
-                )
 
             step_idx = len(sess.collected)
             if step_idx >= len(POSE_STEPS):
@@ -871,7 +1047,8 @@ async def api_bulk_import(
             else:
                 pending_other.append((fname, raw))
 
-        # Bước 2: Giải nén .zip (hỗ trợ cả gói chuyển lớp có sẵn meta.json/Excel lẫn zip thư mục ảnh)
+        # Bước 2: Giải nén .zip & gom ảnh / video ngắn 5s (.mp4/.mov/.avi/.webm)
+        grouped_videos: Dict[str, Tuple[str, List[Path]]] = {}
         for fname, raw in pending_other:
             ext = Path(fname).suffix.lower()
             if ext in img_exts:
@@ -881,6 +1058,15 @@ async def api_bulk_import(
                     continue
                 prev_name, lst = grouped_images.get(sid, ("", []))
                 grouped_images[sid] = (prev_name or parsed_name, lst + [raw])
+            elif ext in VIDEO_EXTS:
+                sid, parsed_name = _parse_sid_and_name_from_label(Path(fname).stem)
+                if not sid:
+                    errors.append(f"{fname}: Không nhận diện được MSV từ tên video.")
+                    continue
+                vpath = tmp_dir / f"vid_{sid}_{len(grouped_videos)}_{fname}"
+                vpath.write_bytes(raw)
+                prev_name, vlst = grouped_videos.get(sid, ("", []))
+                grouped_videos[sid] = (prev_name or parsed_name, vlst + [vpath])
             elif ext == ".zip":
                 zpath = tmp_dir / fname
                 zpath.write_bytes(raw)
@@ -935,9 +1121,12 @@ async def api_bulk_import(
                     except Exception as exc:
                         errors.append(f"{sdir.name}: {exc}")
 
-                # Các ảnh còn lại trong ZIP (thư mục <MSV>_<Tên>/*.jpg hoặc file lẻ <MSV>.jpg)
+                # Các ảnh hoặc video ngắn 5s còn lại trong ZIP (thư mục <MSV>_<Tên>/* hoặc file lẻ <MSV>.mp4 / <MSV>.jpg)
                 for img_p in sorted(extract_dir.rglob("*")):
-                    if not img_p.is_file() or img_p.suffix.lower() not in img_exts:
+                    if not img_p.is_file():
+                        continue
+                    ext_p = img_p.suffix.lower()
+                    if ext_p not in img_exts and ext_p not in VIDEO_EXTS:
                         continue
                     if any(hd in img_p.resolve().parents for hd in handled_dirs):
                         continue
@@ -947,10 +1136,36 @@ async def api_bulk_import(
                     sid, parsed_name = _parse_sid_and_name_from_label(parent_label or img_p.stem)
                     if not sid:
                         continue
-                    prev_name, lst = grouped_images.get(sid, ("", []))
-                    grouped_images[sid] = (prev_name or parsed_name, lst + [img_p.read_bytes()])
+                    if ext_p in VIDEO_EXTS:
+                        prev_name, vlst = grouped_videos.get(sid, ("", []))
+                        grouped_videos[sid] = (prev_name or parsed_name, vlst + [img_p])
+                    else:
+                        prev_name, lst = grouped_images.get(sid, ("", []))
+                        grouped_images[sid] = (prev_name or parsed_name, lst + [img_p.read_bytes()])
 
-        # Bước 3: Phát hiện khuôn mặt & trích xuất SFace 128-D cho toàn bộ nhóm ảnh
+        # Bước 3a: Tự động chọn 5 Keyframes chuẩn nhất cho các video ngắn (.mp4/.mov/.avi/.webm)
+        for sid, (parsed_name, vid_paths) in grouped_videos.items():
+            st_db = rt.db.get_student(sid)
+            name = (st_db or {}).get("full_name") or parsed_name or sid
+            existing_cls = (st_db or {}).get("class_name") or ""
+            cname = def_cls if (force_class and def_cls) else (existing_cls or def_cls)
+            kfs: List[Tuple[str, np.ndarray, np.ndarray, List[float]]] = []
+            for vp in vid_paths[:2]:
+                kfs.extend(
+                    extract_best_keyframes_from_video_file(
+                        vp, rt.engine.normalizer, rt.engine.detector, rt.cfg, num_keyframes=5
+                    )
+                )
+                if len(kfs) >= 5:
+                    break
+            if kfs:
+                save_enrolled_samples_to_disk_and_db(sid, name, cname, kfs[:5], rt.engine.recognizer, rt.db)
+                face_enrolled += 1
+                grouped_images.pop(sid, None)
+            else:
+                errors.append(f"{sid} ({name}): Không tìm thấy khuôn mặt rõ trong video.")
+
+        # Bước 3b: Phát hiện khuôn mặt & trích xuất SFace 128-D cho toàn bộ nhóm ảnh
         for sid, (parsed_name, raw_imgs) in grouped_images.items():
             st_db = rt.db.get_student(sid)
             name = (st_db or {}).get("full_name") or parsed_name or sid
@@ -1123,6 +1338,47 @@ def _resolve_or_create_student(
         )
     rt.db.upsert_student(sid, full_name.strip(), class_name.strip())
     return {"student_id": sid, "full_name": full_name.strip(), "class_name": class_name.strip()}
+
+
+class StartVideoEnrollPayload(BaseModel):
+    student_id: str
+    full_name: str = ""
+    class_name: str = ""
+    duration_sec: float = 5.0
+
+
+@app.post("/api/enroll/video/start")
+def api_start_5s_video_enroll(payload: StartVideoEnrollPayload) -> Dict[str, Any]:
+    """
+    Bắt đầu thu đoạn video ngắn 5 giây cho sinh viên.
+    Đúng hết 5 giây, hệ thống tự động đẩy video vào hàng đợi chạy ngầm để lọc 5 Keyframes chuẩn nhất,
+    giúp màn hình thu thập giải phóng ngay cho sinh viên kế tiếp nhập MSV!
+    """
+    rt = get_runtime()
+    st = _resolve_or_create_student(rt, payload.student_id, payload.full_name, payload.class_name)
+    state = rt.start_5s_video_recording(
+        student_id=st["student_id"],
+        full_name=st["full_name"],
+        class_name=st["class_name"],
+        duration_sec=payload.duration_sec,
+    )
+    return {
+        "message": f"Đang quay video {payload.duration_sec:0.0f} giây cho {st['full_name']} ({st['student_id']})...",
+        **state,
+    }
+
+
+@app.post("/api/enroll/video/cancel")
+def api_cancel_5s_video_enroll() -> Dict[str, Any]:
+    rt = get_runtime()
+    state = rt.cancel_5s_video_recording()
+    return {"message": "Đã hủy quay video 5 giây.", **state}
+
+
+@app.get("/api/enroll/video/status")
+def api_get_5s_video_enroll_status() -> Dict[str, Any]:
+    rt = get_runtime()
+    return rt.video_enroll_status_dict()
 
 
 class StartEnrollSessionPayload(BaseModel):

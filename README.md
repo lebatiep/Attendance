@@ -3,7 +3,7 @@
 
 A real-time biometric classroom attendance platform combining an **HDMI-ready Desktop Kiosk (`1280×720`)** and a **USTH ERP-inspired Offline Web Portal**, engineered to run **100% offline on local CPU hardware** (zero Internet, zero external CDNs, zero cloud APIs, and zero LAN/Wi-Fi dependency).
 
-Instead of relying on a black-box face recognition wrapper that indiscriminately scans passers-by in the background and remains vulnerable to mobile photo/video replay spoofing, this project implements an explicit **6-Stage Computer Vision Pipeline** achieving **30–70+ FPS on standard laptop CPUs** (optimized for **MSI Gaming GF63 Thin**). It integrates **Active Hand-Wave Optical Flow Anti-Spoofing**, **arrow-guided 5-pose biometric enrollment**, and **bi-directional Excel (`.xlsx`) & ZIP roster management**.
+Instead of relying on a black-box face recognition wrapper that indiscriminately scans passers-by in the background and remains vulnerable to mobile photo/video replay spoofing, this project implements an explicit **6-Stage Computer Vision Pipeline** achieving **30–70+ FPS on standard laptop CPUs** (optimized for **MSI Gaming GF63 Thin**). It integrates **Active Hand-Wave Optical Flow Anti-Spoofing**, **rapid 5-second video enrollment with asynchronous Farthest-Point Keyframe Extraction**, and **bi-directional Excel (`.xlsx`), Video (`.mp4`), & ZIP roster management**.
 
 ---
 
@@ -28,7 +28,7 @@ flowchart TD
     subgraph TIER1["TIER 1: ACQUISITION & INTERACTIVE INTERFACES (100% OFFLINE)"]
         CAM["ThreadedCamera (CAP_DSHOW / Video / Synthetic)<br/>Zero-latency latest-frame buffer + Real Δt measurement"]
         DESK["Desktop Kiosk HUD (attendance_app.py)<br/>OpenCV + Pillow Unicode 1280×720"]
-        ENR_CLI["Desktop 5-Pose Enrollment (enroll_app.py)<br/>Directional Arrow Guidance (Front / Left / Right / Up / Down)"]
+        ENR_CLI["5-Second Video Enrollment & Async Keyframer (enroll_app.py)<br/>Laplacian Sharpness + Farthest-Point Pose Keyframe Selection"]
         WEB["USTH ERP Offline Web Portal (web_app.py + web/)<br/>Dedicated /video_feed (Attendance) & /enroll_feed (Enrollment)"]
     end
 
@@ -236,11 +236,12 @@ cd Attendance
 Double-click **`4_Chay_Web_Dashboard.bat`** (or run `.venv\Scripts\python.exe web_app.py`). The server automatically picks an available localhost port (default **`http://127.0.0.1:8080`**) and opens your browser across 4 streamlined modules:
 
 1. **`Student Roster` (`Danh sách Sinh viên`) — Bulk Import & Biometric Backup:**
-   - Click **`+ Bulk Import (Excel / Photos / ZIP)`** to upload an official `.xlsx` student list (`Student ID` & `Full Name`, with a downloadable `.xlsx` template), drag-and-drop portrait photos (`<StudentID>.jpg` or `<StudentID>_<FullName>.jpg`), or restore an offline `.zip` backup bundle.
+   - Click **`+ Bulk Import (Excel / Photos / ZIP)`** to upload an official `.xlsx` student list (`Student ID` & `Full Name`, with a downloadable `.xlsx` template), drag-and-drop short 5-second videos (`<StudentID>.mp4` / `.mov`) or portrait photos (`<StudentID>.jpg`), or restore an offline `.zip` backup bundle.
    - Instant keyword-highlighted Student ID search, accent-insensitive name search, Face ID / Attendance status filtering, inline quick add/edit/bulk-delete, and `.xlsx` / `.zip` export.
-2. **`Face Enrollment` (`Thu thập Khuôn mặt`) — Instant `Student ID + Enter` 5-Pose Capture:**
+2. **`Face Enrollment` (`Thu thập Khuôn mặt`) — 5-Second Video Clip + Asynchronous Background Keyframing:**
    - Uses a dedicated **`/enroll_feed`** camera viewfinder completely isolated from the attendance engine.
-   - Simply type the **Student ID (`MSV`)**, verify the automatically displayed **Full Name**, and press **`Enter`** to start guided 5-angle capture (**1. Frontal $\to$ 2. Turn Left $\to$ 3. Turn Right $\to$ 4. Tilt Up $\to$ 5. Tilt Down**) with minimalist directional arrows. Once all 5 poses are saved, the Student ID field auto-selects for the next student immediately.
+   - Simply type the **Student ID (`MSV`)**, verify the automatically displayed **Full Name**, and press **`Enter`** to record a **5-second short video clip** (`clip_5s.mp4`).
+   - Immediately after the 5 seconds finish, the input field unlocks and clears for the next student with **zero waiting**, while a background worker thread (`AsyncVideoKeyframeQueue`) scores every frame's **Laplacian sharpness**, filters out motion blur, and applies **Farthest-Point Sampling in `(Yaw, Pitch, Time)` space** to automatically extract and index the **5 sharpest, most pose-diverse keyframes**.
 3. **`Today's Attendance` (`Điểm danh Hôm nay`) — Live Kiosk & Photo-Pair Verification:**
    - Students step within `40–145 cm` of the camera (`/video_feed`) and wave to check in.
    - Click any check-in photo pair to compare the **Live Check-in Snapshot** side-by-side against the **Enrolled Reference Portrait** and all 5 enrolled angles, perform 1-click manual check-ins for absent students, or export a color-coded **Excel (`.xlsx`)** report.
@@ -250,11 +251,11 @@ Double-click **`4_Chay_Web_Dashboard.bat`** (or run `.venv\Scripts\python.exe we
 
 ### Step 3: Desktop HDMI Kiosk (`1280×720`) & CLI Enrollment
 
-* **Import an Excel Roster & Run 5-Pose Desktop Enrollment:**
+* **Import an Excel Roster & Run 5-Second Video Desktop Enrollment:**
   ```powershell
   .venv\Scripts\python.exe enroll_app.py --roster danh_sach_lop_mau.xlsx
   ```
-  *(On subsequent runs, double-click **`2_Thu_Thap_Du_Lieu_Lop.bat`**, enter the Student ID, and press `Enter`; or batch-enroll a photo folder via `python enroll_app.py --import-folder path_to_photos`).*
+  *(On subsequent runs, double-click **`2_Thu_Thap_Du_Lieu_Lop.bat`**, enter the Student ID, and press `Enter` to record a 5-second clip while keyframes are extracted in the background; or batch-enroll a folder of `.mp4` videos / `.jpg` photos via `python enroll_app.py --import-folder path_to_media`).*
 
 * **Launch the `1280×720` Desktop Attendance Kiosk:**
   Double-click **`3_Chay_Kiosk_Diem_Danh.bat`** (or `.venv\Scripts\python.exe attendance_app.py`).  

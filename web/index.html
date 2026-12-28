@@ -185,47 +185,40 @@
     </section>
 
     <!-- =================================================================== -->
-    <!-- PHÂN KHU 2: THU THẬP KHUÔN MẶT (GÕ MSV + ẤN ENTER BẮT ĐẦU NGAY)     -->
+    <!-- PHÂN KHU 2: QUAY VIDEO NGẮN 5 GIÂY -> TỰ ĐỘNG TÁCH KEYFRAME Ở PHÍA SAU -->
     <!-- =================================================================== -->
     <section id="section-enroll" class="hidden">
       <div class="enroll-grid">
-        <!-- Khung trái: Màn hình hướng dẫn 5 góc mặt trực tiếp -->
+        <!-- Khung trái: Màn hình Camera quay video 5 giây & Hiển thị 5 Keyframes được lọc tự động -->
         <div class="card" style="padding:18px 20px">
           <div class="section-head">
             <p id="enroll-live-hint" class="section-sub" style="margin:0;font-size:13px;font-weight:600;color:#20328f">
-              Nhập mã sinh viên bên phải và nhấn Enter để bắt đầu thu thập.
+              Nhập MSV bên phải và nhấn Enter để quay đoạn video 5 giây (tự lọc Keyframe ở phía sau).
             </p>
-            <span id="enroll-step-pill" class="badge-muted">Chờ nhập MSV</span>
+            <span id="enroll-step-pill" class="badge-muted">Sẵn sàng quay 5s</span>
           </div>
 
           <div class="video-stage">
             <img id="enroll-stream-img" alt="Luồng Camera Thu thập" />
           </div>
 
-          <!-- Dãy 5 ô tiến trình góc mặt -->
+          <!-- Dãy 5 Keyframes chuẩn nhất được hệ thống tự động chấm điểm & chọn ở phía sau -->
           <div class="pose-strip">
-            <div id="pslot-0" class="pose-slot"><div class="pose-slot-lbl">1. Nhìn thẳng</div></div>
-            <div id="pslot-1" class="pose-slot"><div class="pose-slot-lbl">2. Quay trái</div></div>
-            <div id="pslot-2" class="pose-slot"><div class="pose-slot-lbl">3. Quay phải</div></div>
-            <div id="pslot-3" class="pose-slot"><div class="pose-slot-lbl">4. Ngửa lên</div></div>
-            <div id="pslot-4" class="pose-slot"><div class="pose-slot-lbl">5. Cúi xuống</div></div>
-          </div>
-
-          <!-- Nút điều khiển trong lúc đang chụp 5 góc -->
-          <div id="enroll-active-controls" class="camera-toolbar hidden">
-            <button id="btn-enroll-snap-now" type="button" class="btn btn-green">Chụp góc này ngay</button>
-            <button id="btn-enroll-reset" type="button" class="btn btn-outline">Chụp lại từ đầu</button>
-            <button id="btn-enroll-cancel" type="button" class="btn btn-danger-outline">Hủy</button>
+            <div id="pslot-0" class="pose-slot"><div class="pose-slot-lbl">Keyframe 1</div></div>
+            <div id="pslot-1" class="pose-slot"><div class="pose-slot-lbl">Keyframe 2</div></div>
+            <div id="pslot-2" class="pose-slot"><div class="pose-slot-lbl">Keyframe 3</div></div>
+            <div id="pslot-3" class="pose-slot"><div class="pose-slot-lbl">Keyframe 4</div></div>
+            <div id="pslot-4" class="pose-slot"><div class="pose-slot-lbl">Keyframe 5</div></div>
           </div>
         </div>
 
-        <!-- Khung phải: Tối giản tuyệt đối — Nhập MSV -> Hiện Tên -> Ấn Enter bắt đầu ngay -->
+        <!-- Khung phải: Nhập MSV -> Hiện Tên -> Ấn Enter quay 5 giây -> Tự xử lý Keyframe phía sau -->
         <div class="card" style="overflow:hidden">
           <div class="card-accent-top"></div>
           <div style="padding:22px 24px">
-            <h2 class="section-title" style="color:#20328f;margin-bottom:6px">Thu thập Khuôn mặt Sinh viên</h2>
+            <h2 class="section-title" style="color:#20328f;margin-bottom:6px">Thu thập Video Khuôn mặt (5 giây)</h2>
             <p class="section-sub" style="margin-bottom:18px">
-              Nhập mã sinh viên rồi nhấn <strong>Enter</strong> để bắt đầu chụp 5 góc mặt.
+              Nhập mã sinh viên rồi nhấn <strong>Enter</strong> để quay video 5 giây — hệ thống tự chọn 5 Keyframes nét nhất ở phía sau.
             </p>
 
             <div class="form-group">
@@ -241,9 +234,22 @@
               </div>
             </div>
 
-            <button id="btn-start-guided-enroll" type="button" class="btn btn-primary" style="width:100%;height:44px;font-size:13.5px">
-              Bắt đầu thu thập (Enter)
+            <button id="btn-record-5s" type="button" class="btn btn-primary" style="width:100%;height:44px;font-size:13.5px">
+              Quay video 5 giây (Enter)
             </button>
+
+            <button id="btn-cancel-5s" type="button" class="btn btn-danger-outline btn-sm hidden" style="width:100%;margin-top:8px">
+              Hủy lượt quay đang chạy
+            </button>
+
+            <!-- Hàng đợi xử lý Keyframe chạy ngầm ở phía sau -->
+            <div id="bg-kf-panel" class="hidden" style="margin-top:16px;padding-top:14px;border-top:1px solid #e2e8f0">
+              <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:8px">
+                <span style="font-size:11.5px;font-weight:700;color:#20328f;text-transform:uppercase">Xử lý Keyframe phía sau</span>
+                <span id="bg-kf-badge" class="badge-muted">0 chờ</span>
+              </div>
+              <div id="bg-kf-list" style="display:flex;flex-direction:column;gap:6px;max-height:165px;overflow-y:auto"></div>
+            </div>
           </div>
         </div>
       </div>
@@ -474,14 +480,14 @@
             <a href="/api/template_xlsx" style="color:#e31e24;font-weight:700;text-decoration:underline">Tải file Excel mẫu (.xlsx)</a>
           </div>
           <div>1. <strong>Danh sách lớp (.xlsx):</strong> Có cột <code>MSV</code> và <code>Họ và tên</code>.</div>
-          <div>2. <strong>Ảnh chân dung (.jpg/.png):</strong> Đặt tên <code>MSV.jpg</code> hoặc <code>MSV_Họ tên.jpg</code>.</div>
-          <div>3. <strong>Tệp nén (.zip):</strong> Chứa thư mục ảnh của lớp hoặc Gói dữ liệu đã xuất.</div>
+          <div>2. <strong>Video 5s hoặc Ảnh (.mp4/.mov/.jpg/.png):</strong> Đặt tên <code>MSV.mp4</code> hoặc <code>MSV.jpg</code> (tự chọn Keyframe).</div>
+          <div>3. <strong>Tệp nén (.zip):</strong> Chứa thư mục video/ảnh của lớp hoặc Gói dữ liệu đã xuất.</div>
         </div>
 
         <label id="bulk-dropzone" for="bulk-files-input" class="dropzone" style="display:block;margin-bottom:14px">
           <div style="font-size:14px;font-weight:700;color:#20328f;margin-bottom:4px">Bấm chọn tệp hoặc kéo thả vào đây</div>
-          <div id="bulk-files-info" style="font-size:12px;color:#64748b">Chấp nhận .xlsx, .zip, .jpg, .png, .webp (chọn nhiều tệp cùng lúc)</div>
-          <input id="bulk-files-input" type="file" multiple accept=".xlsx,.zip,.jpg,.jpeg,.png,.webp,.bmp" class="hidden" />
+          <div id="bulk-files-info" style="font-size:12px;color:#64748b">Chấp nhận .xlsx, .zip, .mp4, .mov, .avi, .jpg, .png (chọn nhiều tệp cùng lúc)</div>
+          <input id="bulk-files-input" type="file" multiple accept=".xlsx,.zip,.mp4,.mov,.avi,.webm,.mkv,.jpg,.jpeg,.png,.webp,.bmp" class="hidden" />
         </label>
 
         <div id="bulk-result-box" class="hidden" style="border-radius:10px;padding:10px 12px;font-size:12.5px;margin-bottom:12px"></div>

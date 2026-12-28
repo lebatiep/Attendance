@@ -13,12 +13,18 @@ Thiết kế tối ưu cho buổi thu thập dữ liệu thực tế trên Lapto
 from __future__ import annotations
 
 import argparse
+import base64
 import json
 import math
+import queue
+import shutil
 import sys
+import tempfile
+import threading
 import time
+from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 import cv2
 import numpy as np
@@ -285,6 +291,7 @@ def save_enrolled_samples_to_disk_and_db(
         "full_name": full_name.strip(),
         "class_name": class_name.strip(),
         "num_samples": len(samples),
+        "video_clip": "clip_5s.mp4" if (stu_dir / "clip_5s.mp4").exists() else "",
         "samples": meta_items,
     }
     with open(stu_dir / "meta.json", "w", encoding="utf-8") as f:
@@ -293,6 +300,522 @@ def save_enrolled_samples_to_disk_and_db(
     db.upsert_student(sid, full_name.strip(), class_name.strip(), avatar_path=avatar_path)
     saved_cnt = db.save_student_embeddings(sid, embeddings_to_save, replace_existing=True)
     return saved_cnt
+
+
+# ------------------------------------------------------------------------------
+# THU THẬP VIDEO NGẮN 5 GIÂY & TỰ ĐỘNG TRÍCH XUẤT KEYFRAME PHÍA SAU (BACKGROUND)
+# ------------------------------------------------------------------------------
+VIDEO_EXTS = {".mp4", ".avi", ".mov", ".webm", ".mkv"}
+
+
+@dataclass
+class KeyframeCandidate:
+    frame_idx: int
+    norm_time: float
+    aligned_112: np.ndarray
+    raw_bgr: np.ndarray
+    bbox: List[float]
+    signed_yaw: float
+    pitch_ratio: float
+    roll_deg: float
+    sharpness: float
+    det_score: float
+    quality: float
+
+
+def _encode_preview_b64(bgr_112: np.ndarray) -> str:
+    ok, buf = cv2.imencode(".jpg", bgr_112, [int(cv2.IMWRITE_JPEG_QUALITY), 88])
+    if not ok:
+        return ""
+    return "data:image/jpeg;base64," + base64.b64encode(buf.tobytes()).decode("ascii")
+
+
+def save_video_clip_mp4(frames: List[np.ndarray], dst_path: Path, fps: float = 15.0) -> bool:
+    """Lưu đoạn video 5 giây ra đĩa an toàn với đường dẫn Unicode trên Windows."""
+    if not frames:
+        return False
+    dst_path.parent.mkdir(parents=True, exist_ok=True)
+    eff_fps = float(np.clip(fps, 8.0, 30.0))
+    h0, w0 = frames[0].shape[:2]
+    if w0 > 960:
+        scale = 960.0 / w0
+        out_w, out_h = 960, int(round(h0 * scale))
+    else:
+        out_w, out_h = w0, h0
+    # Đảm bảo kích thước chẵn cho codec mp4v
+    out_w -= out_w % 2
+    out_h -= out_h % 2
+
+    tmp_fd, tmp_name = tempfile.mkstemp(suffix=".mp4")
+    try:
+        import os
+
+        os.close(tmp_fd)
+    except Exception:
+        pass
+
+    tmp_path = Path(tmp_name)
+    try:
+        fourcc = cv2.VideoWriter_fourcc(*"mp4v")
+        writer = cv2.VideoWriter(str(tmp_path), fourcc, eff_fps, (out_w, out_h))
+        if not writer.isOpened():
+            return False
+        for frm in frames:
+            if frm.shape[1] != out_w or frm.shape[0] != out_h:
+                frm_out = cv2.resize(frm, (out_w, out_h), interpolation=cv2.INTER_AREA)
+            else:
+                frm_out = frm
+            writer.write(frm_out)
+        writer.release()
+        if tmp_path.exists() and tmp_path.stat().st_size > 256:
+            shutil.move(str(tmp_path), str(dst_path))
+            return True
+        return False
+    finally:
+        if tmp_path.exists():
+            tmp_path.unlink(missing_ok=True)
+
+
+def _classify_keyframe_pose_tag(yaw: float, pitch: float, rank_idx: int) -> str:
+    if rank_idx == 0:
+        return "kf01_frontal"
+    if yaw <= -0.075:
+        return f"kf{rank_idx + 1:02d}_left"
+    if yaw >= 0.075:
+        return f"kf{rank_idx + 1:02d}_right"
+    if pitch <= 0.445:
+        return f"kf{rank_idx + 1:02d}_up"
+    if pitch >= 0.545:
+        return f"kf{rank_idx + 1:02d}_down"
+    return f"kf{rank_idx + 1:02d}_sharp"
+
+
+def extract_best_keyframes_from_frames(
+    frames: List[np.ndarray],
+    normalizer: IlluminationNormalizer,
+    detector: FaceDetector,
+    cfg: Dict[str, Any],
+    num_keyframes: int = 5,
+) -> List[Tuple[str, np.ndarray, np.ndarray, List[float]]]:
+    """
+    Tự động phân tích đoạn video ~5 giây và chọn ra N Keyframes chuẩn & sắc nét nhất:
+    1. Quét các khung hình trong video, khử ngược sáng YCbCr-CLAHE & phát hiện 5 điểm mốc YuNet.
+    2. Chấm điểm chất lượng tổng hợp (Phương sai độ nét Laplacian + Độ tin cậy mặt + Độ cân bằng Roll)
+       để loại bỏ các frame bị nhòe chuyển động (Motion Blur) hoặc chớp mắt/che mặt.
+    3. Chọn Keyframe bằng thuật toán Farthest-Point Sampling trên không gian (Yaw, Pitch, Time):
+       - Keyframe 1: Khung hình chính diện sắc nét nhất làm ảnh gốc chuẩn.
+       - Keyframe 2..5: Các khung hình sắc nét có góc xoay đầu đa dạng nhất và trải đều theo thời gian.
+    """
+    if not frames:
+        return []
+
+    total = len(frames)
+    # Lấy mẫu tối đa ~65 frame trải đều đoạn 5s để xử lý ngầm cực nhanh (~0.3s trên CPU)
+    step = max(1, total // 65)
+    sampled_indices = list(range(0, total, step))
+
+    min_lap = float(cfg["quality"].get("min_laplacian_var", 28.0))
+    focal_px = float(cfg["geometry_pinhole"].get("focal_length_px", 640.0))
+    face_w_cm = float(cfg["geometry_pinhole"].get("avg_face_width_cm", 15.0))
+
+    all_detected: List[KeyframeCandidate] = []
+    for f_idx in sampled_indices:
+        raw_bgr = frames[f_idx]
+        if raw_bgr is None or raw_bgr.size == 0:
+            continue
+        proc = normalizer.apply(raw_bgr)
+        dets = detector.detect(proc)
+        if not dets:
+            continue
+        primary = dets[0]
+        dist_cm = estimate_distance_pinhole_cm(primary.width, proc.shape[1], focal_px, face_w_cm)
+        if dist_cm < 25.0 or dist_cm > 195.0:
+            continue
+
+        pose = estimate_head_pose_5pts(primary.landmarks, max_yaw_asymmetry=0.58)
+        if abs(pose.roll_deg) > 32.0:
+            continue
+
+        aligned = align_face_5pts(proc, primary.landmarks)
+        lap_var, _ = compute_sharpness_metrics(aligned)
+
+        rh, rw = raw_bgr.shape[:2]
+        if rw > 640:
+            sc = 640.0 / rw
+            raw_compact = cv2.resize(raw_bgr, (640, int(rh * sc)), interpolation=cv2.INTER_AREA)
+            bbox_scaled = [float(v * sc) for v in primary.bbox.tolist()]
+        else:
+            raw_compact = raw_bgr.copy()
+            bbox_scaled = [float(v) for v in primary.bbox.tolist()]
+
+        sharp_norm = min(1.0, float(lap_var) / 130.0)
+        roll_score = max(0.0, 1.0 - abs(float(pose.roll_deg)) / 32.0)
+        det_conf = min(1.0, max(0.0, float(primary.score)))
+        quality = 0.65 * sharp_norm + 0.20 * det_conf + 0.15 * roll_score
+
+        all_detected.append(
+            KeyframeCandidate(
+                frame_idx=f_idx,
+                norm_time=float(f_idx) / max(1.0, float(total - 1)),
+                aligned_112=aligned,
+                raw_bgr=raw_compact,
+                bbox=bbox_scaled,
+                signed_yaw=float(pose.signed_yaw),
+                pitch_ratio=float(pose.pitch_ratio),
+                roll_deg=float(pose.roll_deg),
+                sharpness=float(lap_var),
+                det_score=det_conf,
+                quality=quality,
+            )
+        )
+
+    if not all_detected:
+        return []
+
+    # Ưu tiên các khung hình vượt ngưỡng độ nét; nếu webcam phòng tối làm toàn bộ hơi mềm thì giữ Top 60% nét nhất
+    sharp_pool = [c for c in all_detected if c.sharpness >= max(16.0, min_lap * 0.75)]
+    if len(sharp_pool) < min(num_keyframes, len(all_detected)):
+        by_sharp = sorted(all_detected, key=lambda c: c.sharpness, reverse=True)
+        keep_n = max(min(num_keyframes * 2, len(by_sharp)), int(len(by_sharp) * 0.6))
+        sharp_pool = by_sharp[:keep_n]
+
+    # Keyframe 1: Khung hình chính diện & sắc nét nhất
+    best_frontal = max(
+        sharp_pool,
+        key=lambda c: c.quality - 1.35 * abs(c.signed_yaw) - 1.35 * abs(c.pitch_ratio - 0.495),
+    )
+    selected: List[KeyframeCandidate] = [best_frontal]
+
+    # Keyframe 2..N: Farthest-Point Sampling kết hợp Đa dạng góc đầu (Yaw/Pitch) + Độ nét + Khoảng cách thời gian
+    while len(selected) < min(num_keyframes, len(sharp_pool)):
+        best_cand: Optional[KeyframeCandidate] = None
+        best_score = -1e9
+        for c in sharp_pool:
+            if any(c is s for s in selected):
+                continue
+            min_pose_dist = min(
+                math.hypot((c.signed_yaw - s.signed_yaw) / 0.15, (c.pitch_ratio - s.pitch_ratio) / 0.07)
+                for s in selected
+            )
+            min_time_dist = min(abs(c.norm_time - s.norm_time) for s in selected)
+            score = min_pose_dist + 0.34 * c.quality + 0.24 * min_time_dist
+            if score > best_score:
+                best_score = score
+                best_cand = c
+        if best_cand is None:
+            break
+        selected.append(best_cand)
+
+    results: List[Tuple[str, np.ndarray, np.ndarray, List[float]]] = []
+    for rank_i, kf in enumerate(selected):
+        tag = _classify_keyframe_pose_tag(kf.signed_yaw, kf.pitch_ratio, rank_i)
+        results.append((tag, kf.aligned_112.copy(), kf.raw_bgr.copy(), list(kf.bbox)))
+
+    # Phòng trường hợp video quá ngắn chỉ bắt được 1-4 frame có mặt: bổ sung đối xứng gương để đủ 5 vector
+    if 0 < len(results) < num_keyframes:
+        base_tag, base_al, base_raw, base_box = results[0]
+        flipped = cv2.flip(base_al, 1)
+        results.append(("kf_mirror", flipped, base_raw.copy(), list(base_box)))
+        idx_extra = 1
+        while len(results) < num_keyframes:
+            src_al = results[idx_extra % len(results)][1]
+            lut = np.array(
+                [min(255, int(((i / 255.0) ** (0.86 if idx_extra % 2 else 1.15)) * 255.0 + 0.5)) for i in range(256)],
+                dtype=np.uint8,
+            )
+            results.append((f"kf_aug_{idx_extra:02d}", cv2.LUT(src_al, lut), base_raw.copy(), list(base_box)))
+            idx_extra += 1
+
+    return results[:num_keyframes]
+
+
+def extract_best_keyframes_from_video_file(
+    video_path: Path,
+    normalizer: IlluminationNormalizer,
+    detector: FaceDetector,
+    cfg: Dict[str, Any],
+    num_keyframes: int = 5,
+) -> List[Tuple[str, np.ndarray, np.ndarray, List[float]]]:
+    """Đọc tệp video (.mp4/.mov/.avi/.webm) và tự động rút trích bộ Keyframes chuẩn nhất."""
+    tmp_copy: Optional[Path] = None
+    open_path = video_path
+    try:
+        # Sao chép ra temp ASCII nếu đường dẫn chứa ký tự Unicode đặc biệt trên Windows
+        try:
+            str(video_path).encode("ascii")
+        except UnicodeEncodeError:
+            fd, tname = tempfile.mkstemp(suffix=video_path.suffix or ".mp4")
+            import os
+
+            os.close(fd)
+            tmp_copy = Path(tname)
+            shutil.copy2(str(video_path), str(tmp_copy))
+            open_path = tmp_copy
+
+        cap = cv2.VideoCapture(str(open_path))
+        if not cap.isOpened():
+            return []
+        frames: List[np.ndarray] = []
+        max_read_frames = 300  # Tối đa ~10 giây @ 30fps
+        while len(frames) < max_read_frames:
+            ok, frm = cap.read()
+            if not ok or frm is None:
+                break
+            frames.append(frm)
+        cap.release()
+        return extract_best_keyframes_from_frames(frames, normalizer, detector, cfg, num_keyframes=num_keyframes)
+    finally:
+        if tmp_copy is not None and tmp_copy.exists():
+            tmp_copy.unlink(missing_ok=True)
+
+
+@dataclass
+class VideoKeyframeJob:
+    job_id: str
+    student_id: str
+    full_name: str
+    class_name: str
+    frames: List[np.ndarray] = field(repr=False)
+    fps: float = 15.0
+
+
+class AsyncVideoKeyframeQueue:
+    """
+    Hàng đợi xử lý Keyframe chạy ngầm (Background Worker Thread):
+    Ngay khi sinh viên quay xong đoạn video 5 giây, video được đẩy vào hàng đợi này để tự động
+    lưu clip_5s.mp4 + chọn 5 Keyframes sắc nét nhất + trích xuất vector SFace 128-D ở phía sau,
+    giúp màn hình thu thập giải phóng ngay lập tức cho sinh viên tiếp theo nhập MSV!
+    """
+
+    def __init__(
+        self,
+        cfg: Dict[str, Any],
+        detector: FaceDetector,
+        recognizer: FaceRecognizerEngine,
+        db: AttendanceDatabase,
+        on_student_ready: Optional[Callable[[str], None]] = None,
+    ) -> None:
+        self.cfg = cfg
+        self.detector = detector
+        self.recognizer = recognizer
+        self.db = db
+        self.on_student_ready = on_student_ready
+        # Tạo bộ chuẩn hóa CLAHE riêng cho luồng worker để an toàn đa luồng C++ 100%
+        self._worker_normalizer = IlluminationNormalizer(
+            clip_limit=float(cfg["preprocessing"]["clahe_clip_limit"]),
+            grid_size=int(cfg["preprocessing"]["clahe_grid_size"]),
+        )
+        self._q: "queue.Queue[Optional[VideoKeyframeJob]]" = queue.Queue()
+        self._lock = threading.Lock()
+        self._jobs_meta: List[Dict[str, Any]] = []
+        self._pending_count: int = 0
+        self._stopped = False
+        self._worker = threading.Thread(target=self._worker_loop, daemon=True, name="KeyframeWorker")
+        self._worker.start()
+
+    def enqueue(
+        self,
+        student_id: str,
+        full_name: str,
+        class_name: str,
+        frames: List[np.ndarray],
+        fps: float = 15.0,
+    ) -> Dict[str, Any]:
+        sid = student_id.strip().upper()
+        job_id = f"{sid}_{int(time.time() * 1000)}"
+        meta = {
+            "job_id": job_id,
+            "student_id": sid,
+            "full_name": full_name.strip(),
+            "status": "queued",
+            "recorded_frames": len(frames),
+            "saved_samples": 0,
+            "thumbs": [],
+            "message": f"Đã thu video 5s ({len(frames)} frames) — Đang chờ tách Keyframe ngầm...",
+            "timestamp": time.strftime("%H:%M:%S"),
+        }
+        with self._lock:
+            self._pending_count += 1
+            self._jobs_meta.insert(0, meta)
+            if len(self._jobs_meta) > 25:
+                self._jobs_meta = self._jobs_meta[:25]
+
+        self._q.put(
+            VideoKeyframeJob(
+                job_id=job_id,
+                student_id=sid,
+                full_name=full_name.strip(),
+                class_name=class_name.strip(),
+                frames=frames,
+                fps=fps,
+            )
+        )
+        return dict(meta)
+
+    def _update_meta(self, job_id: str, **updates: Any) -> None:
+        with self._lock:
+            for item in self._jobs_meta:
+                if item["job_id"] == job_id:
+                    item.update(updates)
+                    break
+
+    def _worker_loop(self) -> None:
+        num_kf = int(self.cfg.get("enrollment", {}).get("samples_per_student", 5))
+        while not self._stopped:
+            job = self._q.get()
+            if job is None:
+                self._q.task_done()
+                break
+
+            self._update_meta(
+                job.job_id,
+                status="processing",
+                message=f"Đang chấm điểm độ nét & chọn {num_kf} Keyframes chuẩn nhất cho {job.full_name}...",
+            )
+            try:
+                stu_dir = ENROLLED_DIR / job.student_id
+                stu_dir.mkdir(parents=True, exist_ok=True)
+                clip_path = stu_dir / "clip_5s.mp4"
+                save_video_clip_mp4(job.frames, clip_path, fps=job.fps)
+
+                keyframes = extract_best_keyframes_from_frames(
+                    job.frames,
+                    self._worker_normalizer,
+                    self.detector,
+                    self.cfg,
+                    num_keyframes=num_kf,
+                )
+                if not keyframes:
+                    self._update_meta(
+                        job.job_id,
+                        status="failed",
+                        message=f"Không tìm thấy khuôn mặt rõ trong video 5s của {job.full_name} ({job.student_id})!",
+                    )
+                else:
+                    cnt = save_enrolled_samples_to_disk_and_db(
+                        job.student_id,
+                        job.full_name,
+                        job.class_name,
+                        keyframes,
+                        self.recognizer,
+                        self.db,
+                    )
+                    if self.on_student_ready is not None:
+                        try:
+                            self.on_student_ready(job.student_id)
+                        except Exception:
+                            pass
+                    thumbs = [_encode_preview_b64(kf[1]) for kf in keyframes]
+                    self._update_meta(
+                        job.job_id,
+                        status="completed",
+                        saved_samples=cnt,
+                        thumbs=thumbs,
+                        message=f"Đã tự động chọn & lưu {cnt} Keyframes chuẩn nhất cho {job.full_name} ({job.student_id})!",
+                    )
+            except Exception as exc:
+                self._update_meta(
+                    job.job_id,
+                    status="failed",
+                    message=f"Lỗi xử lý video {job.student_id}: {exc}",
+                )
+            finally:
+                with self._lock:
+                    self._pending_count = max(0, self._pending_count - 1)
+                # Giải phóng bộ nhớ RAM của danh sách frame thô ngay sau khi xử lý xong
+                job.frames.clear()
+                self._q.task_done()
+
+    def wait_all(self, timeout: Optional[float] = None) -> None:
+        t0 = time.perf_counter()
+        while True:
+            with self._lock:
+                if self._pending_count == 0:
+                    return
+            if timeout is not None and (time.perf_counter() - t0) >= timeout:
+                return
+            time.sleep(0.05)
+
+    def status_snapshot(self) -> Dict[str, Any]:
+        with self._lock:
+            return {
+                "pending_count": self._pending_count,
+                "jobs": [dict(j) for j in self._jobs_meta[:8]],
+            }
+
+
+def capture_5s_video_clip_interactive(
+    cam: ThreadedCamera,
+    detector: FaceDetector,
+    student_id: str,
+    full_name: str,
+    duration_sec: float = 5.0,
+) -> Tuple[List[np.ndarray], float]:
+    """Quay nhanh đoạn video 5 giây trên cửa sổ Desktop với thanh đếm ngược tối giản."""
+    win_name = "Quay Video 5 Giay Thu Thap Dataset - CV Attendance"
+    cv2.namedWindow(win_name, cv2.WINDOW_NORMAL)
+    cv2.resizeWindow(win_name, 960, 540)
+
+    frames: List[np.ndarray] = []
+    t_start = time.perf_counter()
+    last_det: Optional[FaceDetection] = None
+    frame_counter = 0
+
+    while True:
+        elapsed = time.perf_counter() - t_start
+        if elapsed >= duration_sec:
+            break
+
+        ok, raw_frame, _, _ = cam.read()
+        if not ok or raw_frame is None:
+            time.sleep(0.01)
+            continue
+
+        frames.append(raw_frame.copy())
+        frame_counter += 1
+        if frame_counter % 3 == 1:
+            dets = detector.detect(raw_frame)
+            last_det = dets[0] if dets else None
+
+        vis = cv2.resize(raw_frame, (960, 540), interpolation=cv2.INTER_AREA)
+        sh, sw = raw_frame.shape[:2]
+        if last_det is not None:
+            sx, sy = 960.0 / sw, 540.0 / sh
+            rect = tuple(int(v * s) for v, s in zip(last_det.bbox, (sx, sy, sx, sy)))
+            _draw_minimal_face_box(vis, rect, (90, 230, 115))  # type: ignore[arg-type]
+
+        remain = max(0.0, duration_sec - elapsed)
+        prog = min(1.0, elapsed / duration_sec)
+
+        ov = vis.copy()
+        cv2.rectangle(ov, (0, 0), (960, 56), (20, 24, 32), -1)
+        cv2.addWeighted(ov, 0.75, vis, 0.25, 0, vis)
+        cv2.circle(vis, (28, 28), 7, (60, 60, 245), -1, cv2.LINE_AA)
+
+        pil_img = Image.fromarray(cv2.cvtColor(vis, cv2.COLOR_BGR2RGB))
+        draw = ImageDraw.Draw(pil_img)
+        draw.text(
+            (46, 15),
+            f"REC {remain:0.1f}s  |  {full_name} ({student_id})  —  Nhìn camera & xoay nhẹ mặt tự nhiên",
+            font=_get_font(17, True),
+            fill=(245, 247, 250),
+        )
+        vis = cv2.cvtColor(np.asarray(pil_img), cv2.COLOR_RGB2BGR)
+
+        # Thanh tiến trình mỏng 6px ở cạnh dưới
+        cv2.rectangle(vis, (0, 534), (960, 540), (45, 50, 60), -1)
+        cv2.rectangle(vis, (0, 534), (int(960 * prog), 540), (90, 230, 115), -1)
+
+        cv2.imshow(win_name, vis)
+        key = cv2.waitKey(1) & 0xFF
+        if key == 27:  # ESC hủy
+            frames.clear()
+            break
+
+    cv2.destroyWindow(win_name)
+    actual_dur = max(0.2, time.perf_counter() - t_start)
+    eff_fps = len(frames) / actual_dur if frames else 15.0
+    return frames, eff_fps
 
 
 def capture_one_student_interactive(
@@ -464,6 +987,7 @@ def import_students_from_folder(
         raise FileNotFoundError(f"Không tìm thấy thư mục: {folder_path}")
 
     img_exts = {".jpg", ".jpeg", ".png", ".bmp", ".webp"}
+    all_exts = img_exts | VIDEO_EXTS
     grouped: Dict[Tuple[str, str], List[Path]] = {}
 
     for item in sorted(folder_path.iterdir()):
@@ -471,37 +995,47 @@ def import_students_from_folder(
             parts = item.name.split("_", 1)
             sid = parts[0].strip().upper()
             name = parts[1].replace("_", " ").strip() if len(parts) > 1 else sid
-            imgs = [p for p in sorted(item.iterdir()) if p.suffix.lower() in img_exts]
-            if imgs:
-                grouped[(sid, name)] = imgs
-        elif item.is_file() and item.suffix.lower() in img_exts:
+            media = [p for p in sorted(item.iterdir()) if p.suffix.lower() in all_exts]
+            if media:
+                grouped[(sid, name)] = media
+        elif item.is_file() and item.suffix.lower() in all_exts:
             parts = item.stem.split("_", 1)
             sid = parts[0].strip().upper()
             name = parts[1].replace("_", " ").strip() if len(parts) > 1 else sid
             grouped.setdefault((sid, name), []).append(item)
 
     enrolled_students = 0
-    for (sid, name), img_paths in grouped.items():
-        # Ưu tiên Họ tên/Lớp trong danh sách lớp, nên thư mục/ảnh chỉ cần đặt tên theo MSV
+    for (sid, name), media_paths in grouped.items():
         student = db.get_student(sid)
         if student:
             name = student["full_name"]
         class_name = (student or {}).get("class_name") or class_name_default
         samples: List[Tuple[str, np.ndarray, np.ndarray, List[float]]] = []
-        for idx, p in enumerate(img_paths[:8], start=1):
-            # Dùng np.fromfile để đọc mượt đường dẫn có dấu Tiếng Việt trên Windows
-            raw_bytes = np.fromfile(str(p), dtype=np.uint8)
-            bgr = cv2.imdecode(raw_bytes, cv2.IMREAD_COLOR)
-            if bgr is None:
-                continue
-            proc = normalizer.apply(bgr)
-            dets = detector.detect(proc)
-            if not dets:
-                print(f"  [Bỏ qua] Không tìm thấy khuôn mặt rõ trong ảnh {p.name}")
-                continue
-            best_det = dets[0]
-            aligned = align_face_5pts(proc, best_det.landmarks)
-            samples.append((f"import_{idx:02d}", aligned, bgr, best_det.bbox.tolist()))
+
+        # Nếu có video ngắn (.mp4/.mov/...), tự động chạy bộ lọc chọn 5 Keyframes chuẩn nhất
+        videos = [p for p in media_paths if p.suffix.lower() in VIDEO_EXTS]
+        images = [p for p in media_paths if p.suffix.lower() in img_exts]
+
+        for vp in videos[:2]:
+            kfs = extract_best_keyframes_from_video_file(vp, normalizer, detector, cfg, num_keyframes=5)
+            samples.extend(kfs)
+            if len(samples) >= 5:
+                break
+
+        if len(samples) < 5:
+            for idx, p in enumerate(images[:8], start=1):
+                raw_bytes = np.fromfile(str(p), dtype=np.uint8)
+                bgr = cv2.imdecode(raw_bytes, cv2.IMREAD_COLOR)
+                if bgr is None:
+                    continue
+                proc = normalizer.apply(bgr)
+                dets = detector.detect(proc)
+                if not dets:
+                    print(f"  [Bỏ qua] Không tìm thấy khuôn mặt rõ trong ảnh {p.name}")
+                    continue
+                best_det = dets[0]
+                aligned = align_face_5pts(proc, best_det.landmarks)
+                samples.append((f"import_{idx:02d}", aligned, bgr, best_det.bbox.tolist()))
 
         if samples:
             cnt = save_enrolled_samples_to_disk_and_db(
@@ -575,6 +1109,11 @@ def main() -> None:
         action="store_true",
         help="Trích xuất lại toàn bộ vector từ data/enrolled_faces/ vào SQLite",
     )
+    parser.add_argument(
+        "--guided",
+        action="store_true",
+        help="Bắt buộc mở cửa sổ hướng dẫn quay từng góc 5 mũi tên thay vì bắt tự động trong lúc gõ MSV",
+    )
     args = parser.parse_args()
 
     cfg = load_config()
@@ -617,8 +1156,8 @@ def main() -> None:
 
     cam_src = args.source if args.source is not None else cfg["camera"]["source"]
     print("\n======================================================================")
-    print("  CHẾ ĐỘ THU THẬP DỮ LIỆU KHUÔN MẶT LỚP HỌC (5 GÓC CHUẨN / SINH VIÊN)")
-    print("  Đang khởi động Webcam (giữ nóng liên tục để thu thập cả lớp cực nhanh)...")
+    print("  CHẾ ĐỘ THU THẬP DATASET NHANH: QUAY VIDEO 5 GIÂY + TỰ LỌC KEYFRAME NGẦM")
+    print("  Nhập MSV -> Quay ngắn 5 giây -> Trích xuất Keyframe tự động ở phía sau!")
     print("======================================================================")
 
     cam = ThreadedCamera(
@@ -629,6 +1168,14 @@ def main() -> None:
         flip_horizontal=bool(cfg["camera"]["flip_horizontal"]),
     ).start()
 
+    kf_queue = AsyncVideoKeyframeQueue(
+        cfg=cfg,
+        detector=detector,
+        recognizer=recognizer,
+        db=db,
+        on_student_ready=lambda sid_done: print(f"\n  [Xử lý ngầm hoàn tất] ✔ Đã lưu 5 Keyframes chuẩn cho MSV {sid_done}!"),
+    )
+
     try:
         if args.id:
             student = db.get_student(args.id)
@@ -637,9 +1184,13 @@ def main() -> None:
                 print(f"[!] MSV {args.id} không có trong danh sách lớp.")
                 return
             cname = args.class_name or (student or {}).get("class_name") or ""
-            capture_one_student_interactive(
-                cam, normalizer, detector, recognizer, db, cfg, args.id, name, cname
-            )
+            if args.guided:
+                capture_one_student_interactive(cam, normalizer, detector, recognizer, db, cfg, args.id, name, cname)
+            else:
+                frames_5s, eff_fps = capture_5s_video_clip_interactive(cam, detector, args.id, name, duration_sec=5.0)
+                if frames_5s:
+                    kf_queue.enqueue(args.id, name, cname, frames_5s, fps=eff_fps)
+                    kf_queue.wait_all(timeout=30.0)
             return
 
         if not db.list_students():
@@ -649,8 +1200,10 @@ def main() -> None:
         while True:
             students = db.list_students()
             done = sum(1 for s in students if s["num_samples"])
-            print(f"\n[Đã thu thập khuôn mặt: {done}/{len(students)} sinh viên]")
-            sid = input("👉 Nhập MSV (hoặc gõ 'q' để thoát): ").strip().upper()
+            q_pending = kf_queue.status_snapshot()["pending_count"]
+            q_note = f" | Đang tách Keyframe ngầm: {q_pending}" if q_pending else ""
+            print(f"\n[Đã xong: {done}/{len(students)} SV{q_note}]")
+            sid = input("👉 Nhập MSV để quay 5 giây (hoặc gõ 'q' để thoát): ").strip().upper()
             if not sid or sid in ("Q", "QUIT", "EXIT"):
                 break
             student = next((s for s in students if s["student_id"] == sid), None)
@@ -658,17 +1211,29 @@ def main() -> None:
                 print(f"  [!] MSV {sid} không có trong danh sách lớp. Vui lòng kiểm tra lại.")
                 continue
             name, cname = student["full_name"], student["class_name"] or ""
-            print(f"  → {name}  ({cname or 'chưa có lớp'})")
+            print(f"  → {name}")
             if student["num_samples"]:
-                again = input("  MSV này đã có dữ liệu khuôn mặt. Chụp lại? [y/N]: ").strip().lower()
+                again = input("  MSV này đã có dữ liệu khuôn mặt. Quay lại 5s? [y/N]: ").strip().lower()
                 if again != "y":
                     continue
 
-            ok = capture_one_student_interactive(
-                cam, normalizer, detector, recognizer, db, cfg, sid, name, cname
-            )
-            if ok:
-                print(f"🎉 Đã lưu thành công sinh viên: {name} ({sid})!")
+            if args.guided:
+                ok = capture_one_student_interactive(
+                    cam, normalizer, detector, recognizer, db, cfg, sid, name, cname
+                )
+                if ok:
+                    print(f"🎉 Đã lưu thành công sinh viên: {name} ({sid})!")
+            else:
+                frames_5s, eff_fps = capture_5s_video_clip_interactive(cam, detector, sid, name, duration_sec=5.0)
+                if frames_5s:
+                    kf_queue.enqueue(sid, name, cname, frames_5s, fps=eff_fps)
+                    print(f"🎬 Đã quay xong 5s cho {name} ({sid}) -> Đang tự lọc Keyframe ở phía sau, mời SV tiếp theo!")
+                else:
+                    print("  [Đã hủy quay video 5s]")
+
+        if kf_queue.status_snapshot()["pending_count"] > 0:
+            print("⏳ Đang đợi hoàn tất tách Keyframe cho các video cuối cùng...")
+            kf_queue.wait_all(timeout=30.0)
     except KeyboardInterrupt:
         print("\n[Enroll] Đã dừng thu thập.")
     finally:

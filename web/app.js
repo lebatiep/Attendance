@@ -126,11 +126,6 @@
 
   function switchSection(name) {
     if (!VALID_SECTIONS.has(name)) return;
-    if (activeSection === "enroll" && name !== "enroll" && enrollPollTimer) {
-      clearInterval(enrollPollTimer);
-      enrollPollTimer = null;
-      apiJson("/api/enroll/session/cancel", { method: "POST" }).catch(() => {});
-    }
     activeSection = name;
     ["live", "enroll", "roster", "history"].forEach((sec) => {
       const el = $(`section-${sec}`);
@@ -406,7 +401,13 @@
     }
   });
 
-  // ---------------- Tab 2: MSV + Enter Instant 5-Pose Enrollment ----------------
+  // ---------------- Tab 2: 5-Second Video Capture + Background Keyframe Extraction ----------------
+  const KF_LABELS = ["Keyframe 1", "Keyframe 2", "Keyframe 3", "Keyframe 4", "Keyframe 5"];
+  let videoStatusTimer = null;
+  let wasRecording5s = false;
+  const announcedCompletedJobs = new Set();
+  let latestDisplayedJobId = "";
+
   function syncEnrollLookup() {
     const sid = ($("enr-sid")?.value || "").trim().toUpperCase();
     const nameEl = $("enr-display-name");
@@ -432,10 +433,10 @@
       statusEl.classList.remove("hidden");
       if (found.num_samples > 0) {
         statusEl.className = "badge-ok";
-        statusEl.textContent = `Đã có ${found.num_samples} góc`;
+        statusEl.textContent = `Đã có ${found.num_samples} keyframes`;
       } else {
         statusEl.className = "badge-class";
-        statusEl.textContent = "Chưa chụp";
+        statusEl.textContent = "Chưa thu thập";
       }
       return found;
     } else {
@@ -450,62 +451,158 @@
 
   $("enr-sid").addEventListener("input", syncEnrollLookup);
 
-  function renderPoseSlots(stepIdx, thumbs, isActive) {
+  function renderKeyframeSlots(thumbs) {
     for (let i = 0; i < 5; i++) {
       const slot = $(`pslot-${i}`);
       if (!slot) continue;
+      const lbl = KF_LABELS[i];
       const hasThumb = thumbs && thumbs[i];
       if (hasThumb) {
         slot.className = "pose-slot done";
-        slot.innerHTML = `<img src="${thumbs[i]}" class="pose-slot-img" alt="Góc ${i + 1}" /><div class="pose-slot-lbl">${POSE_LABELS[i]}</div>`;
-      } else if (isActive && i === stepIdx) {
-        slot.className = "pose-slot active";
-        slot.innerHTML = `<div class="pose-slot-lbl">${POSE_LABELS[i]}</div>`;
+        slot.innerHTML = `<img src="${thumbs[i]}" class="pose-slot-img" alt="${lbl}" /><div class="pose-slot-lbl">${lbl}</div>`;
       } else {
         slot.className = "pose-slot";
-        slot.innerHTML = `<div class="pose-slot-lbl">${POSE_LABELS[i]}</div>`;
+        slot.innerHTML = `<div class="pose-slot-lbl">${lbl}</div>`;
       }
     }
   }
 
-  function startEnrollPolling() {
-    if (enrollPollTimer) clearInterval(enrollPollTimer);
-    enrollPollTimer = setInterval(async () => {
-      try {
-        const st = await apiJson("/api/enroll/session/status");
-        renderPoseSlots(st.step_idx, st.thumbs, st.active);
-        const pill = $("enroll-step-pill");
-        const hint = $("enroll-live-hint");
-        const ctrls = $("enroll-active-controls");
+  function renderBackgroundQueue(queueData) {
+    const panel = $("bg-kf-panel");
+    const badge = $("bg-kf-badge");
+    const list = $("bg-kf-list");
+    if (!panel || !badge || !list) return;
 
-        if (st.active) {
-          pill.className = st.hint_ok ? "badge-ok" : "badge-class";
-          pill.textContent = `Góc ${st.step_idx + 1}/${st.total_steps}: ${st.step_short}`;
-          hint.textContent = `${st.full_name} (${st.student_id}) — ${st.instruction}`;
-          ctrls.classList.remove("hidden");
-        } else {
-          ctrls.classList.add("hidden");
-          clearInterval(enrollPollTimer);
-          enrollPollTimer = null;
-          if (st.done) {
-            pill.className = "badge-ok";
-            pill.textContent = "Hoàn tất 5/5 góc";
-            hint.textContent = st.result_message;
-            showToast(st.result_message || "Đã lưu đủ 5 góc mặt thành công!");
-            await refreshDashboard();
-            // Sẵn sàng cho sinh viên tiếp theo nhập MSV và ấn Enter luôn
-            $("enr-sid").focus();
-            $("enr-sid").select();
-          } else {
-            pill.className = "badge-muted";
-            pill.textContent = "Chờ nhập MSV";
-          }
+    const jobs = (queueData && queueData.jobs) || [];
+    const pending = (queueData && queueData.pending_count) || 0;
+    if (!jobs.length) {
+      panel.classList.add("hidden");
+      return;
+    }
+    panel.classList.remove("hidden");
+
+    if (pending > 0) {
+      badge.className = "badge-class";
+      badge.textContent = `Đang xử lý ${pending} video`;
+    } else {
+      badge.className = "badge-ok";
+      badge.textContent = "Đã xử lý xong";
+    }
+
+    list.innerHTML = jobs
+      .slice(0, 5)
+      .map((j) => {
+        let stPill = `<span class="badge-class" style="font-size:10.5px;padding:2px 7px">Đang lọc KF...</span>`;
+        let bg = "#f8fafc";
+        let border = "#dbe4f3";
+        if (j.status === "completed") {
+          stPill = `<span class="badge-ok" style="font-size:10.5px;padding:2px 7px">${j.saved_samples} Keyframes</span>`;
+          bg = "#f0fdf4";
+          border = "#bbf7d0";
+        } else if (j.status === "failed") {
+          stPill = `<span class="badge-miss" style="font-size:10.5px;padding:2px 7px">Lỗi</span>`;
+          bg = "#fef2f2";
+          border = "#fecaca";
         }
-      } catch (_) {}
-    }, 350);
+        return `
+          <div class="kf-job-row" data-job-id="${esc(j.job_id)}" style="padding:7px 10px;border-radius:8px;background:${bg};border:1px solid ${border};display:flex;align-items:center;justify-content:space-between;gap:8px;cursor:pointer" title="Bấm để xem 5 Keyframes đã chọn">
+            <div style="min-width:0">
+              <div style="font-size:12.5px;font-weight:700;color:#20328f;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(j.full_name)} <span style="color:#e31e24">(${esc(j.student_id)})</span></div>
+              <div style="font-size:11px;color:#64748b">${esc(j.status === "completed" ? "Đã tự chọn & lưu Keyframe chuẩn nhất" : j.message)}</div>
+            </div>
+            <div style="flex-shrink:0">${stPill}</div>
+          </div>`;
+      })
+      .join("");
+
+    list.querySelectorAll(".kf-job-row").forEach((row) => {
+      row.addEventListener("click", () => {
+        const foundJob = jobs.find((x) => x.job_id === row.dataset.jobId);
+        if (foundJob && foundJob.thumbs && foundJob.thumbs.length) {
+          latestDisplayedJobId = foundJob.job_id;
+          renderKeyframeSlots(foundJob.thumbs);
+          $("enroll-live-hint").textContent = `5 Keyframes chuẩn nhất đã chọn của ${foundJob.full_name} (${foundJob.student_id}).`;
+        }
+      });
+    });
+
+    // Tự động cập nhật 5 ô Keyframe & thông báo khi có job chạy ngầm vừa hoàn tất
+    jobs.forEach((j) => {
+      if (j.status === "completed" && !announcedCompletedJobs.has(j.job_id)) {
+        announcedCompletedJobs.add(j.job_id);
+        if (j.thumbs && j.thumbs.length && !wasRecording5s) {
+          latestDisplayedJobId = j.job_id;
+          renderKeyframeSlots(j.thumbs);
+        }
+        showToast(j.message);
+        refreshDashboard();
+      } else if (j.status === "failed" && !announcedCompletedJobs.has(j.job_id)) {
+        announcedCompletedJobs.add(j.job_id);
+        showToast(j.message, true);
+      }
+    });
   }
 
-  async function triggerStartGuidedEnroll() {
+  async function pollVideoEnrollStatus() {
+    if (activeSection !== "enroll" && !wasRecording5s) return;
+    try {
+      const st = await apiJson("/api/enroll/video/status");
+      const rec = st.recording || {};
+      const btnRec = $("btn-record-5s");
+      const btnCancel = $("btn-cancel-5s");
+      const pill = $("enroll-step-pill");
+      const hint = $("enroll-live-hint");
+
+      if (rec.active) {
+        wasRecording5s = true;
+        btnRec.disabled = true;
+        btnRec.textContent = `Đang quay video... còn ${Number(rec.remain_sec).toFixed(1)}s`;
+        btnCancel.classList.remove("hidden");
+        $("enr-sid").disabled = true;
+        pill.className = "badge-miss";
+        pill.textContent = `REC • Còn ${Number(rec.remain_sec).toFixed(1)}s`;
+        hint.textContent = `Đang thu video 5s cho ${rec.full_name} (${rec.student_id}) — Nhìn camera & xoay nhẹ mặt tự nhiên...`;
+      } else {
+        if (wasRecording5s) {
+          // Vừa kết thúc đúng 5 giây quay -> Mở khóa ô MSV ngay lập tức cho SV tiếp theo, xử lý Keyframe ở phía sau!
+          wasRecording5s = false;
+          btnRec.disabled = false;
+          btnRec.textContent = "Quay video 5 giây (Enter)";
+          btnCancel.classList.add("hidden");
+          $("enr-sid").disabled = false;
+          $("enr-sid").value = "";
+          syncEnrollLookup();
+          $("enr-sid").focus();
+          pill.className = "badge-ok";
+          pill.textContent = "Đã đẩy xử lý ngầm";
+          hint.textContent = "Đã thu xong video 5s — Hệ thống đang tự lọc Keyframe phía sau, mời nhập MSV tiếp theo!";
+        } else {
+          btnRec.disabled = false;
+          btnRec.textContent = "Quay video 5 giây (Enter)";
+          btnCancel.classList.add("hidden");
+          $("enr-sid").disabled = false;
+          const pending = st.queue?.pending_count || 0;
+          if (pending > 0) {
+            pill.className = "badge-class";
+            pill.textContent = `Đang lọc KF ngầm (${pending})`;
+          } else if (!latestDisplayedJobId) {
+            pill.className = "badge-muted";
+            pill.textContent = "Sẵn sàng quay 5s";
+          } else {
+            pill.className = "badge-ok";
+            pill.textContent = "Sẵn sàng SV tiếp theo";
+          }
+        }
+      }
+
+      renderBackgroundQueue(st.queue);
+    } catch (_) {}
+  }
+
+  videoStatusTimer = setInterval(pollVideoEnrollStatus, 280);
+
+  async function triggerStart5sVideo() {
+    if (wasRecording5s) return;
     const sid = $("enr-sid").value.trim().toUpperCase();
     if (!sid) {
       showToast("Vui lòng nhập Mã số sinh viên (MSV)!", true);
@@ -520,38 +617,34 @@
       return;
     }
     try {
-      const res = await apiJson("/api/enroll/session/start", {
+      const res = await apiJson("/api/enroll/video/start", {
         method: "POST",
-        body: JSON.stringify({ student_id: sid }),
+        body: JSON.stringify({ student_id: sid, duration_sec: 5.0 }),
       });
-      renderPoseSlots(0, [], true);
-      $("enroll-active-controls").classList.remove("hidden");
+      wasRecording5s = true;
+      renderKeyframeSlots([]);
+      pollVideoEnrollStatus();
       showToast(res.message);
-      startEnrollPolling();
     } catch (err) {
       showToast(err.message, true);
     }
   }
 
-  $("btn-start-guided-enroll").addEventListener("click", triggerStartGuidedEnroll);
+  $("btn-record-5s").addEventListener("click", triggerStart5sVideo);
   $("enr-sid").addEventListener("keydown", (e) => {
     if (e.key === "Enter") {
       e.preventDefault();
-      triggerStartGuidedEnroll();
+      triggerStart5sVideo();
     }
   });
 
-  $("btn-enroll-snap-now").addEventListener("click", () => {
-    apiJson("/api/enroll/session/snap", { method: "POST" }).catch(() => {});
-  });
-  $("btn-enroll-reset").addEventListener("click", () => {
-    apiJson("/api/enroll/session/reset", { method: "POST" }).catch(() => {});
-  });
-  $("btn-enroll-cancel").addEventListener("click", async () => {
-    await apiJson("/api/enroll/session/cancel", { method: "POST" }).catch(() => {});
-    if (enrollPollTimer) clearInterval(enrollPollTimer);
-    renderPoseSlots(0, [], false);
-    $("enroll-active-controls").classList.add("hidden");
+  $("btn-cancel-5s").addEventListener("click", async () => {
+    await apiJson("/api/enroll/video/cancel", { method: "POST" }).catch(() => {});
+    wasRecording5s = false;
+    $("enr-sid").disabled = false;
+    $("btn-record-5s").disabled = false;
+    $("btn-record-5s").textContent = "Quay video 5 giây (Enter)";
+    $("btn-cancel-5s").classList.add("hidden");
     $("enroll-step-pill").className = "badge-muted";
     $("enroll-step-pill").textContent = "Đã hủy";
     $("enr-sid").focus();
