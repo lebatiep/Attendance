@@ -670,7 +670,7 @@ class AsyncVideoKeyframeQueue:
             self._update_meta(
                 job.job_id,
                 status="processing",
-                message=f"Đang chấm điểm độ nét & chọn {num_kf} Keyframes chuẩn nhất cho {job.full_name}...",
+                message=f"Đang chấm điểm độ nét & chọn {num_kf} Keyframes chuẩn nhất cho MSV {job.student_id}...",
             )
             try:
                 stu_dir = ENROLLED_DIR / job.student_id
@@ -689,12 +689,12 @@ class AsyncVideoKeyframeQueue:
                     self._update_meta(
                         job.job_id,
                         status="failed",
-                        message=f"Không tìm thấy khuôn mặt rõ trong video 5s của {job.full_name} ({job.student_id})!",
+                        message=f"Không tìm thấy khuôn mặt rõ trong video 5s của MSV {job.student_id}!",
                     )
                 else:
                     cnt = save_enrolled_samples_to_disk_and_db(
                         job.student_id,
-                        job.full_name,
+                        job.full_name or job.student_id,
                         job.class_name,
                         keyframes,
                         self.recognizer,
@@ -711,7 +711,7 @@ class AsyncVideoKeyframeQueue:
                         status="completed",
                         saved_samples=cnt,
                         thumbs=thumbs,
-                        message=f"Đã tự động chọn & lưu {cnt} Keyframes chuẩn nhất cho {job.full_name} ({job.student_id})!",
+                        message=f"Đã tự động chọn & lưu {cnt} Keyframes chuẩn nhất cho MSV {job.student_id}!",
                     )
             except Exception as exc:
                 self._update_meta(
@@ -796,7 +796,7 @@ def capture_5s_video_clip_interactive(
         draw = ImageDraw.Draw(pil_img)
         draw.text(
             (46, 15),
-            f"REC {remain:0.1f}s  |  {full_name} ({student_id})  —  Nhìn camera & xoay nhẹ mặt tự nhiên",
+            f"REC {remain:0.1f}s  |  MSV: {student_id}  —  Nhìn camera & xoay nhẹ mặt tự nhiên",
             font=_get_font(17, True),
             fill=(245, 247, 250),
         )
@@ -1178,23 +1178,17 @@ def main() -> None:
 
     try:
         if args.id:
-            student = db.get_student(args.id)
-            name = args.name or (student or {}).get("full_name")
-            if not name:
-                print(f"[!] MSV {args.id} không có trong danh sách lớp.")
-                return
+            sid_arg = args.id.strip().upper()
+            student = db.get_student(sid_arg)
+            name = args.name or (student or {}).get("full_name") or sid_arg
             cname = args.class_name or (student or {}).get("class_name") or ""
             if args.guided:
-                capture_one_student_interactive(cam, normalizer, detector, recognizer, db, cfg, args.id, name, cname)
+                capture_one_student_interactive(cam, normalizer, detector, recognizer, db, cfg, sid_arg, name, cname)
             else:
-                frames_5s, eff_fps = capture_5s_video_clip_interactive(cam, detector, args.id, name, duration_sec=5.0)
+                frames_5s, eff_fps = capture_5s_video_clip_interactive(cam, detector, sid_arg, name, duration_sec=5.0)
                 if frames_5s:
-                    kf_queue.enqueue(args.id, name, cname, frames_5s, fps=eff_fps)
+                    kf_queue.enqueue(sid_arg, name, cname, frames_5s, fps=eff_fps)
                     kf_queue.wait_all(timeout=30.0)
-            return
-
-        if not db.list_students():
-            print("[!] Chưa có danh sách lớp. Hãy chạy: python enroll_app.py --roster danh_sach_lop.xlsx")
             return
 
         while True:
@@ -1202,18 +1196,15 @@ def main() -> None:
             done = sum(1 for s in students if s["num_samples"])
             q_pending = kf_queue.status_snapshot()["pending_count"]
             q_note = f" | Đang tách Keyframe ngầm: {q_pending}" if q_pending else ""
-            print(f"\n[Đã xong: {done}/{len(students)} SV{q_note}]")
-            sid = input("👉 Nhập MSV để quay 5 giây (hoặc gõ 'q' để thoát): ").strip().upper()
+            print(f"\n[Đã thu thập: {done} SV{q_note}]")
+            sid = input("👉 Nhập MSV bất kỳ để quay 5 giây (hoặc gõ 'q' để thoát): ").strip().upper()
             if not sid or sid in ("Q", "QUIT", "EXIT"):
                 break
             student = next((s for s in students if s["student_id"] == sid), None)
-            if student is None:
-                print(f"  [!] MSV {sid} không có trong danh sách lớp. Vui lòng kiểm tra lại.")
-                continue
-            name, cname = student["full_name"], student["class_name"] or ""
-            print(f"  → {name}")
-            if student["num_samples"]:
-                again = input("  MSV này đã có dữ liệu khuôn mặt. Quay lại 5s? [y/N]: ").strip().lower()
+            name = (student["full_name"] if student and student.get("full_name") else sid)
+            cname = (student["class_name"] if student and student.get("class_name") else "")
+            if student and student["num_samples"]:
+                again = input(f"  MSV {sid} đã có dữ liệu khuôn mặt. Quay lại 5s? [y/N]: ").strip().lower()
                 if again != "y":
                     continue
 
@@ -1222,12 +1213,12 @@ def main() -> None:
                     cam, normalizer, detector, recognizer, db, cfg, sid, name, cname
                 )
                 if ok:
-                    print(f"🎉 Đã lưu thành công sinh viên: {name} ({sid})!")
+                    print(f"🎉 Đã lưu thành công dataset cho MSV: {sid}!")
             else:
                 frames_5s, eff_fps = capture_5s_video_clip_interactive(cam, detector, sid, name, duration_sec=5.0)
                 if frames_5s:
                     kf_queue.enqueue(sid, name, cname, frames_5s, fps=eff_fps)
-                    print(f"🎬 Đã quay xong 5s cho {name} ({sid}) -> Đang tự lọc Keyframe ở phía sau, mời SV tiếp theo!")
+                    print(f"🎬 Đã quay xong 5s cho MSV {sid} -> Đang tự lọc Keyframe ở phía sau, mời nhập MSV tiếp theo!")
                 else:
                     print("  [Đã hủy quay video 5s]")
 

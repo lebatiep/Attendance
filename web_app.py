@@ -222,7 +222,7 @@ class WebKioskRuntime:
                 if not canceled and frames:
                     sess_ref.just_queued_until_ts = time.perf_counter() + 1.8
                     sess_ref.just_queued_msg = (
-                        f"Đã thu xong video 5s của {full_name} — Đang tự lọc Keyframe ở phía sau!"
+                        f"Đã thu xong video 5s cho MSV {student_id} — Đang tự lọc Keyframe ở phía sau!"
                     )
 
             if not canceled and frames:
@@ -395,8 +395,8 @@ class WebKioskRuntime:
                 elapsed = max(0.0, now - vr.start_ts)
                 remain = max(0.0, vr.duration_sec - elapsed)
                 prog = min(1.0, elapsed / max(0.1, vr.duration_sec))
-                rec_badge = f"REC • Còn {remain:0.1f}s / {vr.duration_sec:0.0f}s  ({vr.student_id})"
-                rec_caption = f"{vr.full_name} — Nhìn camera & xoay nhẹ mặt tự nhiên trong 5 giây"
+                rec_badge = f"REC • Còn {remain:0.1f}s / {vr.duration_sec:0.0f}s  (MSV: {vr.student_id})"
+                rec_caption = f"MSV: {vr.student_id} — Nhìn camera & xoay nhẹ mặt tự nhiên trong 5 giây"
             else:
                 prog = None
                 rec_badge = ""
@@ -1322,22 +1322,19 @@ def api_rebuild_db() -> Dict[str, Any]:
 def _resolve_or_create_student(
     rt: WebKioskRuntime, student_id: str, full_name: str = "", class_name: str = ""
 ) -> Dict[str, str]:
+    """Chỉ cần MSV là cho phép thu thập và lưu dataset ngay (tự khởi tạo hồ sơ theo MSV nếu chưa có tên)."""
     sid = _safe_sid(student_id)
     existing = rt.db.get_student(sid)
     if existing is not None:
-        name = full_name.strip() or existing["full_name"]
+        name = full_name.strip() or existing["full_name"] or sid
         cname = class_name.strip() or existing.get("class_name") or ""
         if full_name.strip() or class_name.strip():
             rt.db.upsert_student(sid, name, cname)
         return {"student_id": sid, "full_name": name, "class_name": cname}
 
-    if not full_name.strip():
-        raise HTTPException(
-            status_code=404,
-            detail="MSV chưa có trong Danh sách Sinh viên. Vui lòng thêm sinh viên hoặc nhập file Excel trước!",
-        )
-    rt.db.upsert_student(sid, full_name.strip(), class_name.strip())
-    return {"student_id": sid, "full_name": full_name.strip(), "class_name": class_name.strip()}
+    name_to_save = full_name.strip() or sid
+    rt.db.upsert_student(sid, name_to_save, class_name.strip())
+    return {"student_id": sid, "full_name": name_to_save, "class_name": class_name.strip()}
 
 
 class StartVideoEnrollPayload(BaseModel):
@@ -1350,9 +1347,8 @@ class StartVideoEnrollPayload(BaseModel):
 @app.post("/api/enroll/video/start")
 def api_start_5s_video_enroll(payload: StartVideoEnrollPayload) -> Dict[str, Any]:
     """
-    Bắt đầu thu đoạn video ngắn 5 giây cho sinh viên.
-    Đúng hết 5 giây, hệ thống tự động đẩy video vào hàng đợi chạy ngầm để lọc 5 Keyframes chuẩn nhất,
-    giúp màn hình thu thập giải phóng ngay cho sinh viên kế tiếp nhập MSV!
+    Bắt đầu thu đoạn video ngắn 5 giây chỉ với Mã số sinh viên (MSV) bất kỳ.
+    Đúng hết 5 giây, hệ thống tự động đẩy video vào hàng đợi chạy ngầm để lọc 5 Keyframes chuẩn nhất.
     """
     rt = get_runtime()
     st = _resolve_or_create_student(rt, payload.student_id, payload.full_name, payload.class_name)
@@ -1363,7 +1359,7 @@ def api_start_5s_video_enroll(payload: StartVideoEnrollPayload) -> Dict[str, Any
         duration_sec=payload.duration_sec,
     )
     return {
-        "message": f"Đang quay video {payload.duration_sec:0.0f} giây cho {st['full_name']} ({st['student_id']})...",
+        "message": f"Đang quay video {payload.duration_sec:0.0f} giây cho MSV {st['student_id']}...",
         **state,
     }
 

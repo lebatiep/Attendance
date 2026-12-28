@@ -159,7 +159,6 @@
       renderCameraControls(data);
       renderLiveTables(allStudents, todayAttendance);
       renderRosterTable();
-      syncEnrollLookup();
 
       if (!settingsInitialized) {
         fillSettingsForm(data);
@@ -401,55 +400,12 @@
     }
   });
 
-  // ---------------- Tab 2: 5-Second Video Capture + Background Keyframe Extraction ----------------
+  // ---------------- Tab 2: MSV-Only 5-Second Video Capture + Background Keyframe Extraction ----------------
   const KF_LABELS = ["Keyframe 1", "Keyframe 2", "Keyframe 3", "Keyframe 4", "Keyframe 5"];
   let videoStatusTimer = null;
   let wasRecording5s = false;
   const announcedCompletedJobs = new Set();
   let latestDisplayedJobId = "";
-
-  function syncEnrollLookup() {
-    const sid = ($("enr-sid")?.value || "").trim().toUpperCase();
-    const nameEl = $("enr-display-name");
-    const statusEl = $("enr-display-status");
-    const boxEl = $("enr-student-display");
-    if (!nameEl || !statusEl || !boxEl) return null;
-
-    if (!sid) {
-      nameEl.textContent = "--";
-      nameEl.style.color = "#64748b";
-      boxEl.style.background = "#f1f5fc";
-      boxEl.style.borderColor = "#d5dfef";
-      statusEl.classList.add("hidden");
-      return null;
-    }
-
-    const found = allStudents.find((s) => s.student_id === sid);
-    if (found) {
-      nameEl.textContent = found.full_name;
-      nameEl.style.color = "#20328f";
-      boxEl.style.background = "#ecfdf5";
-      boxEl.style.borderColor = "#86efac";
-      statusEl.classList.remove("hidden");
-      if (found.num_samples > 0) {
-        statusEl.className = "badge-ok";
-        statusEl.textContent = `Đã có ${found.num_samples} keyframes`;
-      } else {
-        statusEl.className = "badge-class";
-        statusEl.textContent = "Chưa thu thập";
-      }
-      return found;
-    } else {
-      nameEl.textContent = "Không tìm thấy MSV trong danh sách";
-      nameEl.style.color = "#e31e24";
-      boxEl.style.background = "#fef2f2";
-      boxEl.style.borderColor = "#fecaca";
-      statusEl.classList.add("hidden");
-      return null;
-    }
-  }
-
-  $("enr-sid").addEventListener("input", syncEnrollLookup);
 
   function renderKeyframeSlots(thumbs) {
     for (let i = 0; i < 5; i++) {
@@ -486,7 +442,7 @@
       badge.textContent = `Đang xử lý ${pending} video`;
     } else {
       badge.className = "badge-ok";
-      badge.textContent = "Đã xử lý xong";
+      badge.textContent = "Đã lưu xong";
     }
 
     list.innerHTML = jobs
@@ -507,8 +463,8 @@
         return `
           <div class="kf-job-row" data-job-id="${esc(j.job_id)}" style="padding:7px 10px;border-radius:8px;background:${bg};border:1px solid ${border};display:flex;align-items:center;justify-content:space-between;gap:8px;cursor:pointer" title="Bấm để xem 5 Keyframes đã chọn">
             <div style="min-width:0">
-              <div style="font-size:12.5px;font-weight:700;color:#20328f;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(j.full_name)} <span style="color:#e31e24">(${esc(j.student_id)})</span></div>
-              <div style="font-size:11px;color:#64748b">${esc(j.status === "completed" ? "Đã tự chọn & lưu Keyframe chuẩn nhất" : j.message)}</div>
+              <div style="font-size:12.5px;font-weight:700;color:#20328f;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">MSV: <span style="color:#e31e24">${esc(j.student_id)}</span></div>
+              <div style="font-size:11px;color:#64748b">${esc(j.status === "completed" ? "Đã tự chọn & lưu dataset thành công" : j.message)}</div>
             </div>
             <div style="flex-shrink:0">${stPill}</div>
           </div>`;
@@ -521,12 +477,11 @@
         if (foundJob && foundJob.thumbs && foundJob.thumbs.length) {
           latestDisplayedJobId = foundJob.job_id;
           renderKeyframeSlots(foundJob.thumbs);
-          $("enroll-live-hint").textContent = `5 Keyframes chuẩn nhất đã chọn của ${foundJob.full_name} (${foundJob.student_id}).`;
+          $("enroll-live-hint").textContent = `5 Keyframes chuẩn nhất đã chọn cho MSV ${foundJob.student_id}.`;
         }
       });
     });
 
-    // Tự động cập nhật 5 ô Keyframe & thông báo khi có job chạy ngầm vừa hoàn tất
     jobs.forEach((j) => {
       if (j.status === "completed" && !announcedCompletedJobs.has(j.job_id)) {
         announcedCompletedJobs.add(j.job_id);
@@ -561,17 +516,15 @@
         $("enr-sid").disabled = true;
         pill.className = "badge-miss";
         pill.textContent = `REC • Còn ${Number(rec.remain_sec).toFixed(1)}s`;
-        hint.textContent = `Đang thu video 5s cho ${rec.full_name} (${rec.student_id}) — Nhìn camera & xoay nhẹ mặt tự nhiên...`;
+        hint.textContent = `Đang thu video 5s cho MSV ${rec.student_id} — Nhìn camera & xoay nhẹ mặt tự nhiên...`;
       } else {
         if (wasRecording5s) {
-          // Vừa kết thúc đúng 5 giây quay -> Mở khóa ô MSV ngay lập tức cho SV tiếp theo, xử lý Keyframe ở phía sau!
           wasRecording5s = false;
           btnRec.disabled = false;
           btnRec.textContent = "Quay video 5 giây (Enter)";
           btnCancel.classList.add("hidden");
           $("enr-sid").disabled = false;
           $("enr-sid").value = "";
-          syncEnrollLookup();
           $("enr-sid").focus();
           pill.className = "badge-ok";
           pill.textContent = "Đã đẩy xử lý ngầm";
@@ -590,7 +543,7 @@
             pill.textContent = "Sẵn sàng quay 5s";
           } else {
             pill.className = "badge-ok";
-            pill.textContent = "Sẵn sàng SV tiếp theo";
+            pill.textContent = "Sẵn sàng MSV tiếp theo";
           }
         }
       }
@@ -607,13 +560,6 @@
     if (!sid) {
       showToast("Vui lòng nhập Mã số sinh viên (MSV)!", true);
       $("enr-sid").focus();
-      return;
-    }
-    const found = syncEnrollLookup();
-    if (!found) {
-      showToast(`MSV ${sid} chưa có trong danh sách sinh viên!`, true);
-      $("enr-sid").focus();
-      $("enr-sid").select();
       return;
     }
     try {
@@ -652,7 +598,6 @@
 
   function jumpToEnrollStudent(student) {
     $("enr-sid").value = student.student_id;
-    syncEnrollLookup();
     switchSection("enroll");
   }
 
